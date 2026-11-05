@@ -4163,10 +4163,11 @@ button, .menu-row, .tx-card {
 
     <div class="ms-sec">البيانات</div>
     <div class="ms-card">
-      <div class="ms-row"><span class="ms-ri"><svg class="ic" aria-hidden="true"><use href="#ti-download"/></svg></span><div class="ms-rt"><div class="ms-t">نسخة احتياطية</div></div><span class="ms-pair"><button class="st2-mini-btn" onclick="exportJSON()">حفظ</button><button class="st2-mini-btn" onclick="document.getElementById('restoreInput').click()">استرداد</button></span></div>
+      <div class="ms-row"><span class="ms-ri"><svg class="ic" aria-hidden="true"><use href="#ti-download"/></svg></span><div class="ms-rt"><div class="ms-t">نسخة احتياطية</div><div class="ms-s" id="msBackupSub"></div></div><span class="ms-pair"><button class="st2-mini-btn" onclick="exportJSON()">حفظ</button><button class="st2-mini-btn" onclick="document.getElementById('restoreInput').click()">استرداد</button></span></div>
       <input type="file" id="restoreInput" accept=".json,application/json" style="display:none" onchange="restoreBackup(event)"/>
       <div class="ms-row" role="button" tabindex="0" onclick="msChooseExport()"><span class="ms-ri"><svg class="ic" aria-hidden="true"><use href="#ti-file-export"/></svg></span><div class="ms-rt"><div class="ms-t">تصدير وتقارير</div><div class="ms-s">CSV · تقرير شهري</div></div><svg class="ic" aria-hidden="true"><use href="#ti-chevron-left"/></svg></div>
       <div class="ms-row" role="button" tabindex="0" onclick="msChooseImport()"><span class="ms-ri"><svg class="ic" aria-hidden="true"><use href="#ti-file-import"/></svg></span><div class="ms-rt"><div class="ms-t">استيراد كشف حساب</div><div class="ms-s">CSV · PDF</div></div><svg class="ic" aria-hidden="true"><use href="#ti-chevron-left"/></svg></div>
+      <div class="ms-row" role="button" tabindex="0" onclick="msIntegrityOpen()"><span class="ms-ri"><svg class="ic" aria-hidden="true"><use href="#ti-circle-check"/></svg></span><div class="ms-rt"><div class="ms-t">فحص البيانات</div><div class="ms-s">مكرر · ناقص · فرق مع رسايل البنك</div></div><svg class="ic" aria-hidden="true"><use href="#ti-chevron-left"/></svg></div>
       <input type="file" id="csvImportInput" accept=".csv,text/csv" style="display:none" onchange="importBankCSV(event)"/>
       <input type="file" id="pdfImportInput" accept=".pdf,application/pdf" style="display:none" onchange="importBankPDF(event)"/>
     </div>
@@ -5375,6 +5376,14 @@ window.openCurrencyRates = openCurrencyRates;
       <div class="form-row"><div class="form-lbl">📝 ملاحظات (اختياري)</div><input class="form-inp" id="dNote" placeholder="السبب أو التاريخ المتوقع"/></div>
       <button class="save-btn" onclick="saveDebt()">＋ إضافة</button>
     </div>
+  </div>
+</div>
+
+<div class="overlay stacked" id="integrityModal" onclick="closeIfOut(event,'integrityModal')">
+  <div class="sheet">
+    <div class="handle" onclick="this.closest('.overlay').classList.remove('open')"></div>
+    <div class="modal-title">🔎 فحص البيانات</div>
+    <div id="integrityBody"></div>
   </div>
 </div>
 
@@ -18362,6 +18371,8 @@ setTimeout(() => {
         a.click();
         setTimeout(() => URL.revokeObjectURL(a.href), 1000);
       }
+      msStore.setRaw('msarifyi_last_backup', String(Date.now()));
+      window.msBackupSummary();
       if (typeof showToast === 'function') showToast('✅ اتصدّرت نسختك الكاملة ('+(typeof toArabicDigits==='function'?toArabicDigits(count):count)+' قسم)', 'success');
     } catch (e) {
       console.error('Export failed:', e);
@@ -27690,20 +27701,30 @@ setTimeout(() => {
     (Array.isArray(txs) ? txs : []).forEach(function(x){ if (!x || x.isTransfer) return; if (x.type === 'income') inc += _n(x.amountSAR); else if (x.type === 'expense') exp += _n(x.amountSAR); });
     return inc - exp;
   }
+  function accountBalanceSAR(id){
+    var bal = 0;
+    (Array.isArray(txs) ? txs : []).forEach(function(x){ if (!x || x.account !== id) return; if (x.type === 'income') bal += _n(x.amountSAR); else if (x.type === 'expense') bal -= _n(x.amountSAR); });
+    return bal;
+  }
+  function chipOf(x){ return x.note ? { t: '', c: 'var(--muted)' } : dayChip(x.days); }
+  function counts(x, left){ return x.k !== 'subs' && !x.note && !x.optional && x.days <= left; }
   // payments with a real due date: card minimums, installments, jameya payments (until logged), and the monthly renewal of subscriptions
   function upcoming(now){
     now = now || new Date(); var t0 = _day0(now), out = [];
     try{
       (window.creditCards || []).forEach(function(c){
         var pd = typeof window.calcPaymentDue === 'function' ? window.calcPaymentDue(c) : null;
-        if (pd && pd.minimumDue > 0 && pd.daysUntilDue != null) out.push({ k: 'card', id: c.id, icon: window.msIcon('credit-card'), title: c.name || 'بطاقة', sub: 'الحد الأدنى · ' + (pd.dueDateText || ''), amount: pd.minimumDue, cur: c.currency || 'SAR', days: pd.daysUntilDue });
+        if (!pd || pd.daysUntilDue == null) return;
+        var card = { k: 'card', id: c.id, icon: window.msIcon('credit-card'), title: c.name || 'بطاقة', cur: c.currency || 'SAR', days: pd.daysUntilDue };
+        if (pd.minimumDue > 0) out.push(Object.assign(card, { sub: 'الحد الأدنى · ' + pd.dueDateText + (pd.totalOutstanding > pd.minimumDue ? ' · الكامل ' + _fmt(pd.totalOutstanding, 0) : ''), amount: pd.minimumDue }));
+        else if (pd.totalOutstanding > 0 && pd.daysUntilDue >= 0) out.push(Object.assign(card, { sub: 'سداد كامل لتفادي الأرباح · ' + pd.dueDateText, amount: pd.totalOutstanding, optional: true }));
       });
     }catch(e){}
     try{
       (typeof installments !== 'undefined' ? installments : []).forEach(function(i){
         if (!i || i.linkedCardId || (i.paidMonths || 0) >= i.totalMonths || typeof getInstNextDueInfo !== 'function') return;
         var info = getInstNextDueInfo(i, now); if (info.status === 'done' || info.status === 'paid' || !isFinite(info.daysFromToday)) return;
-        out.push({ k: 'inst', id: i.id, icon: window.msIcon('calendar-time'), title: i.name || 'قسط', sub: 'قسط شهري', amount: Number(i.monthlyPayment) || 0, cur: i.currency || 'SAR', days: info.daysFromToday });
+        out.push({ k: 'inst', id: i.id, icon: window.msIcon('calendar-time'), title: i.name || 'قسط', sub: 'قسط شهري', amount: Number(i.monthlyPayment) || 0, cur: i.currency || 'SAR', days: info.daysFromToday, acc: i.payAccountId && accounts.some(function(a){ return a.id === i.payAccountId; }) ? i.payAccountId : accounts[0].id });
       });
     }catch(e){}
     try{   // jameya: the monthly payment until it is logged for this month (a day that already passed is not shown: a missing log is not proof of a missed payment)
@@ -27726,14 +27747,18 @@ setTimeout(() => {
         if (total > 0) out.push({ k: 'subs', id: 'subs', icon: window.msIcon('repeat'), title: 'اشتراكات شهرية', sub: subs.length + ' اشتراك · تتجدد أول الشهر', amount: toBase(total), cur: baseCurrency, days: d2 });
       }
     }catch(e){}
-    return out.filter(function(x){ return x.days <= 30; }).sort(function(a, b){ return a.days - b.days; });
+    var lastBackup = Number(window.msStore.getRaw('msarifyi_last_backup')) || 0, backupAge = lastBackup ? Math.floor((now.getTime() - lastBackup) / 86400000) : null;
+    if (Array.isArray(txs) && txs.length && (backupAge === null || backupAge >= 7)) out.push({ k: 'backup', id: 'backup', icon: window.msIcon('download'), title: 'نسخة احتياطية', sub: backupAge === null ? 'لسه ما عملتش نسخة' : 'آخر نسخة من ' + backupAge + ' يوم', days: 99, note: true });
+    return out.filter(function(x){ return x.note || x.days <= 30; }).sort(function(a, b){ return (a.note ? 1 : 0) - (b.note ? 1 : 0) || a.days - b.days; });
   }
   // what still has to be paid before the month ends (renewals of subscriptions are not here: this month's ones are already in the expenses)
   function monthCommitments(now){
     now = now || new Date();
     var t0 = _day0(now), end = new Date(now.getFullYear(), now.getMonth() + 1, 0), left = Math.round((end - t0) / 86400000);
-    var items = upcoming(now).filter(function(x){ return x.k !== 'subs' && x.days <= left; });
-    return { items: items, count: items.length, totalSAR: items.reduce(function(s, x){ return s + _toSar(x.amount, x.cur); }, 0), daysLeft: left };
+    var items = upcoming(now).filter(function(x){ return counts(x, left); }), need = {};
+    items.forEach(function(x){ if (x.acc) need[x.acc] = (need[x.acc] || 0) + _toSar(x.amount, x.cur); });
+    var short = Object.keys(need).map(function(id){ return { name: accounts.find(function(a){ return a.id === id; }).name, bal: accountBalanceSAR(id), need: need[id] }; }).filter(function(s){ return s.bal < s.need; });
+    return { items: items, count: items.length, totalSAR: items.reduce(function(s, x){ return s + _toSar(x.amount, x.cur); }, 0), daysLeft: left, short: short };
   }
   function monthFigures(now){
     now = now || new Date();
@@ -27752,14 +27777,15 @@ setTimeout(() => {
       if (k === 'card' && typeof window.openCardDetail === 'function') { window.openCardDetail(id); return; }
       if (k === 'inst') { document.getElementById('installmentsModal').classList.add('open'); if (typeof renderInstallments === 'function') renderInstallments(); return; }
       if (k === 'jam') { document.getElementById('jameyaModal').classList.add('open'); if (typeof renderJameya === 'function') renderJameya(); return; }
-      if (k === 'subs') { document.getElementById('subsModal').classList.add('open'); if (typeof renderSubs === 'function') renderSubs(); }
+      if (k === 'subs') { document.getElementById('subsModal').classList.add('open'); if (typeof renderSubs === 'function') renderSubs(); return; }
+      if (k === 'backup') window.exportJSON();
     }catch(e){}
   }
   // "أهم التنبيهات": the nearest three; the title and "+N كمان" open the whole list
   function stripHtml(){
     var items = upcoming(); if (!items.length) return '';
     var shown = items.slice(0, 3);
-    var rows = shown.map(function(x, i){ var ch = dayChip(x.days); return '<div onclick="msNowOpen(\'' + escAttr(x.k) + '\',\'' + escAttr(x.id) + '\')" style="display:flex;align-items:center;gap:10px;padding:10px 12px;' + (i ? 'border-top:0.5px solid var(--border);' : '') + 'cursor:pointer"><span style="font-size:20px;flex-shrink:0">' + x.icon + '</span><div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(x.title) + '</div><div style="font-size:11px;color:var(--muted);margin-top:1px">' + esc(x.sub) + '</div></div><div style="text-align:left;flex-shrink:0"><div style="font-size:13px;font-weight:600;direction:ltr" class="ms-money">' + _fmt(x.amount, 0) + ' <span style="font-size:11px">' + esc(_symOf(x.cur)) + '</span></div><div style="font-size:11px;font-weight:600;color:' + ch.c + '">' + ch.t + '</div></div></div>'; }).join('');
+    var rows = shown.map(function(x, i){ var ch = chipOf(x); return '<div onclick="msNowOpen(\'' + escAttr(x.k) + '\',\'' + escAttr(x.id) + '\')" style="display:flex;align-items:center;gap:10px;padding:10px 12px;' + (i ? 'border-top:0.5px solid var(--border);' : '') + 'cursor:pointer"><span style="font-size:20px;flex-shrink:0">' + x.icon + '</span><div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(x.title) + '</div><div style="font-size:11px;color:var(--muted);margin-top:1px">' + esc(x.sub) + '</div></div><div style="text-align:left;flex-shrink:0">' + (x.amount == null ? '' : '<div style="font-size:13px;font-weight:600;direction:ltr" class="ms-money">' + _fmt(x.amount, 0) + ' <span style="font-size:11px">' + esc(_symOf(x.cur)) + '</span></div>') + '<div style="font-size:11px;font-weight:600;color:' + ch.c + '">' + ch.t + '</div></div></div>'; }).join('');
     var worst = shown[0].days < 0 ? 'var(--red)' : shown[0].days <= 3 ? 'var(--warn)' : 'var(--border)';
     return '<div id="msNowStrip" style="margin:0 0 12px"><div onclick="homeOpenCommitments()" role="button" tabindex="0" style="display:flex;justify-content:space-between;align-items:center;margin:2px 4px 6px;cursor:pointer"><span style="font-size:16px;font-weight:600">' + window.msIcon('alarm') + ' أهم التنبيهات</span>' + (items.length > 3 ? '<span style="font-size:11px;color:var(--accent)">+' + (items.length - 3) + ' كمان</span>' : '') + '</div><div style="background:var(--card);border:1px solid ' + worst + ';border-radius:12px;overflow:hidden">' + rows + '</div></div>';
   }
@@ -27785,14 +27811,16 @@ setTimeout(() => {
   function renderCommitments(){
     var host = document.getElementById('commitmentsBody'); if (!host) return;
     var now = new Date(), f = monthFigures(now), all = upcoming(now), cm = monthCommitments(now);
-    var inMonth = all.filter(function(x){ return x.k !== 'subs' && x.days <= cm.daysLeft; }), later = all.filter(function(x){ return !(x.k !== 'subs' && x.days <= cm.daysLeft); });   // the same rule that counts the commitments
+    var inMonth = all.filter(function(x){ return counts(x, cm.daysLeft); }), extra = all.filter(function(x){ return x.note || x.optional; }), later = all.filter(function(x){ return !counts(x, cm.daysLeft) && !x.note && !x.optional; });
     function row(x){
-      var ch = dayChip(x.days);
-      return '<div class="ms-item"><div class="ms-item-row" role="button" tabindex="0" onclick="homeNowGo(\'' + escAttr(x.k) + '\',\'' + escAttr(x.id) + '\')"><span class="ms-item-ic">' + x.icon + '</span><div class="ms-item-main"><div class="ms-item-l1"><span class="ms-item-name">' + esc(x.title) + '</span><span class="ms-item-amt ms-money">' + _fmt(x.amount, 0) + ' ' + esc(_symOf(x.cur)) + '</span></div><div class="ms-item-l2"><span>' + esc(x.sub) + '</span><span style="color:' + ch.c + '">' + ch.t + '</span></div></div></div></div>';
+      var ch = chipOf(x);
+      return '<div class="ms-item"><div class="ms-item-row" role="button" tabindex="0" onclick="homeNowGo(\'' + escAttr(x.k) + '\',\'' + escAttr(x.id) + '\')"><span class="ms-item-ic">' + x.icon + '</span><div class="ms-item-main"><div class="ms-item-l1"><span class="ms-item-name">' + esc(x.title) + '</span>' + (x.amount == null ? '' : '<span class="ms-item-amt ms-money">' + _fmt(x.amount, 0) + ' ' + esc(_symOf(x.cur)) + '</span>') + '</div><div class="ms-item-l2"><span>' + esc(x.sub) + '</span><span style="color:' + ch.c + '">' + ch.t + '</span></div></div></div></div>';
     }
     host.innerHTML = '<div class="ms-hero"><div class="ms-hero-lbl">لسه عليك الشهر ده</div><div class="ms-hero-val ms-money">' + _heroFmt(f.commitments) + '</div><div class="ms-hero-line one">المتاح بعدها: <b class="ms-money">' + _heroFmt(f.afterCommitments) + '</b></div></div>'
+      + cm.short.map(function(x){ return '<div style="margin:0 0 10px;padding:10px 12px;border-radius:12px;background:var(--red-dim);color:var(--red);font-size:12px;line-height:1.7">رصيد ' + esc(x.name) + ' (<span class="ms-money">' + _heroFmt(x.bal) + '</span>) مش كفاية لأقساطه (<span class="ms-money">' + _heroFmt(x.need) + '</span>)</div>'; }).join('')
       + (inMonth.length ? '<div class="ms-list-h"><span>الشهر ده</span></div><div class="ms-list">' + inMonth.map(row).join('') + '</div>' : '<div class="empty"><div class="empty-icon">✅</div>مفيش التزامات باقية الشهر ده</div>')
-      + (later.length ? '<div class="ms-list-h"><span>بعد كده (خلال 30 يوم)</span></div><div class="ms-list">' + later.map(row).join('') + '</div>' : '');
+      + (later.length ? '<div class="ms-list-h"><span>بعد كده (خلال 30 يوم)</span></div><div class="ms-list">' + later.map(row).join('') + '</div>' : '')
+      + (extra.length ? '<div class="ms-list-h"><span>اختياري وتذكيرات</span></div><div class="ms-list">' + extra.map(row).join('') + '</div>' : '');
     try{ applyBalanceVisibility(); }catch(e){}
   }
   function nowGo(k, id){ var m = document.getElementById('commitmentsModal'); if (m) m.classList.remove('open'); nowOpen(k, id); }
@@ -29566,12 +29594,13 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
     work = work.replace(/(?:الساعة|الساعه)?\s*\d{1,2}:\d{2}/, ' ').replace(/\s+/g, ' ').trim();
 
     // amount + currency, right after a keyword so a balance ("المتاح 4615.43EGP") is never taken for it
-    const ar = new RegExp('(?:خصم|سحب|بمبلغ|مبلغ|Amount:?|ب\\u0640?)\\s*(' + CCY_RE + ')?\\s*' + NUM_RE + '\\s*(' + CCY_RE + ')?(?![A-Za-z])', 'gi');
+    const ar = new RegExp('(?:خصم|سحب|بمبلغ|مبلغ|Amount|ب\\u0640?)\\s*:?\\s*(' + CCY_RE + ')?\\s*' + NUM_RE + '\\s*(' + CCY_RE + ')?(?![A-Za-z])', 'gi');
     let am = null, mm;
     while ((mm = ar.exec(work))) { if (mm[1] || mm[3]) { am = mm; break; } }
     if (!am) return { ok: false };
-    const ccy = ccyOf(am[1] || am[3]);
-    const amount = num(am[2]);
+    const total = work.match(new RegExp('(?:الإجمالي|الاجمالي|إجمالي|اجمالي)(?:\\s+المبلغ)?(?:\\s+المستحق)?\\s*:?\\s*' + NUM_RE + '\\s*(' + CCY_RE + ')?', 'i'));
+    const ccy = ccyOf((total && total[2]) || am[1] || am[3]);
+    const amount = num(total ? total[1] : am[2]);
     if (!(amount > 0)) return { ok: false };
     const afterAmt = work.slice(am.index + am[0].length).trim();
 
@@ -29599,12 +29628,13 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
     if (l4) { last4 = l4[1]; toLast4 = l4[2]; }
     else if ((l4 = t.match(/رقم\s*\**\s*(\d{4})(?!\d)/))) last4 = l4[1];
     else if ((l4 = t.match(/عبر\s*:?\s*(\d{4})(?!\d)/))) last4 = l4[1];
+    else if ((l4 = t.match(/بطاقة\s*:\s*\**\s*(\d{4})(?!\d)/))) last4 = l4[1];
     else if ((l4 = t.match(/(?:ending|\*{2,})\s*(\d{4})(?!\d)/i))) last4 = l4[1];
 
     // merchant / counterparty
     let merchant = '';
     const clean = x => String(x || '').replace(/[;:؛]+/g, ' ').replace(/\s+/g, ' ').trim();
-    const mAt = work.match(/عند\s+(.+?)(?:\s+(?:يوم|بتاريخ|الساعة|الساعه|المتاح)(?=\s|$)|$)/);
+    const mAt = work.match(/(?:عند|لدى)\s*:?\s*(.+?)(?:\s+(?:يوم|بتاريخ|الساعة|الساعه|المتاح|رسوم|اجمالي|إجمالي|دولة|رصيد|في)(?=[\s:]|$)|$)/);
     if (mAt) merchant = mAt[1];
     else if (kind === 'transfer') {
       const tr = work.match(/من\s*\d{4}\s*لـ?\s*\d{4}\s*;?\s*(.+)$/) || work.match(/(?:إلى|الى)\s+(?:حساب(?:\s+رقم)?\s*)?(.+)$/);
@@ -31625,6 +31655,12 @@ body.ms-modal-open .season-particle,body.ms-modal-open .skeleton,body.ms-modal-o
     el.textContent = '1 ر.س = ' + Number(rates.EGP).toFixed(2) + ' ج.م' + (ts ? ' · محدّثة ' + age(ts) : ' · مضبوطة يدويًا');
   }
   window.msRatesSummary = ratesSummary;
+  function backupSummary() {
+    const el = $('msBackupSub'); if (!el) return;
+    const ts = Number(window.msStore.getRaw('msarifyi_last_backup')) || 0;
+    el.textContent = ts ? 'آخر نسخة ' + age(ts) : 'لسه ما عملتش نسخة';
+  }
+  window.msBackupSummary = backupSummary;
   window.msSaveRates = function () {
     const egp = parseFloat($('rEGP').value), usd = parseFloat($('rUSD').value), eur = parseFloat($('rEUR').value);
     if (egp > 0) rates.EGP = egp; if (usd > 0) rates.USD = usd; if (eur > 0) rates.EUR = eur;
@@ -31635,10 +31671,11 @@ body.ms-modal-open .season-particle,body.ms-modal-open .skeleton,body.ms-modal-o
   ['rEGP', 'rUSD', 'rEUR'].forEach(id => { const e = $(id); if (e) e.addEventListener('change', window.msSaveRates); });
   // opening: everything folded, summary fresh
   const origOpen = window.openSettings;
-  if (typeof origOpen === 'function') window.openSettings = function () { const r = origOpen.apply(this, arguments); try { document.querySelectorAll('#settingsModal .ms-exp').forEach(e => e.classList.remove('open')); ratesSummary(); } catch (e) { /* ignore */ } return r; };
+  if (typeof origOpen === 'function') window.openSettings = function () { const r = origOpen.apply(this, arguments); try { document.querySelectorAll('#settingsModal .ms-exp').forEach(e => e.classList.remove('open')); ratesSummary(); backupSummary(); } catch (e) { /* ignore */ } return r; };
   const origRates = window.openCurrencyRates;
   window.openCurrencyRates = function () { const r = (typeof origRates === 'function') ? origRates.apply(this, arguments) : (typeof window.openSettings === 'function' ? window.openSettings() : null); try { window.msExpOpen('msRatesExp'); } catch (e) { /* ignore */ } return r; };
   ratesSummary();
+  backupSummary();
 })();
 </script>
 <script id="ms-nav64">
@@ -32142,6 +32179,79 @@ body.ms-modal-open .season-particle,body.ms-modal-open .skeleton,body.ms-modal-o
   };
 
   window.refreshReceiptAiButton();
+})();
+</script>
+<script id="ms-integrity">(function () {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const SYM = { SAR: 'ر.س', EGP: 'ج.م', USD: '$', EUR: '€' };
+  const money = (n, ccy) => fmt(n, 2) + ' ' + (SYM[ccy] || ccy);
+  const label = t => esc(t.name || t.cat || 'حركة') + ' · ' + esc(t.date) + ' · ' + fmt(t.amountSAR || 0, 2);
+
+  function duplicates() {
+    const seen = new Map(), out = [];
+    txs.forEach(t => {
+      if (!t.time || t.time === '00:00') return;
+      const key = [t.account, t.date, t.time, t.type, t.amountSAR, String(t.name || '').trim().toLowerCase()].join('|');
+      if (seen.has(key)) out.push(t); else seen.set(key, t);
+    });
+    return out;
+  }
+
+  function orphanTxs() {
+    const ids = new Set(accounts.map(a => a.id));
+    const cardIds = new Set(window.creditCards.map(c => 'cc_' + c.id));
+    return txs.filter(t => t.account && (t.account.startsWith('cc_') ? !cardIds.has(t.account) : !ids.has(t.account)));
+  }
+
+  function uncategorized() {
+    return txs.filter(t => (t.type === 'income' || t.type === 'expense') && !t.isTransfer && !t.cat);
+  }
+
+  function brokenInstallments() {
+    const ids = new Set(accounts.map(a => a.id));
+    return installments.filter(i => (i.payAccountId && !ids.has(i.payAccountId)) || (i.linkedCardId && !window.creditCards.some(c => c.id === i.linkedCardId)));
+  }
+
+  function cardGaps() {
+    const out = [];
+    window.creditCards.forEach(c => {
+      if (!c.sms || c.sms.avail == null) return;
+      const r = window.calcCard(c);
+      if (!(r.limit > 0)) return;
+      const newer = (c.transactions || []).some(t => (t.date + ' ' + (t.time || '00:00')) > c.sms.at);
+      if (newer) return;
+      const diff = c.sms.avail - r.available;
+      if (Math.abs(diff) >= 1) out.push({ card: c, at: c.sms.at, bank: c.sms.avail, app: r.available, diff });
+    });
+    return out;
+  }
+
+  function section(title, count, rows) {
+    return '<div class="ms-list-h"><span>' + esc(title) + ' (' + count + ')</span></div><div class="ms-list">' + rows.map(r => '<div class="ms-item"><div class="ms-item-row"><div class="ms-item-main"><div class="ms-item-l1"><span class="ms-item-name">' + r + '</span></div></div></div></div>').join('') + '</div>';
+  }
+
+  function cap(list, n) { return list.slice(0, n); }
+
+  function render() {
+    const gaps = cardGaps(), dups = duplicates(), orph = orphanTxs(), unc = uncategorized(), inst = brokenInstallments();
+    const total = gaps.length + dups.length + orph.length + unc.length + inst.length;
+    let html = total
+      ? '<div class="ms-hero"><div class="ms-hero-lbl">محتاج مراجعة</div><div class="ms-hero-val">' + total + '</div></div>'
+      : '<div class="empty"><div class="empty-icon">✅</div>مفيش مشاكل في بياناتك</div>';
+    if (gaps.length) html += section('فرق المتاح مع رسايل البنك', gaps.length, gaps.map(g => esc(g.card.name || 'بطاقة') + ': البنك قال المتاح ' + money(g.bank, g.card.currency) + ' والتطبيق شايف ' + money(g.app, g.card.currency) + ' · فرق ' + money(Math.abs(g.diff), g.card.currency) + (g.diff > 0 ? ' (يمكن حركة أو سداد زيادة في التطبيق)' : ' (يمكن حركة ناقصة في التطبيق)')));
+    if (dups.length) html += section('حركات مكررة', dups.length, cap(dups, 20).map(label));
+    if (orph.length) html += section('حركات على حساب محذوف', orph.length, cap(orph, 20).map(label));
+    if (inst.length) html += section('أقساط مقطوعة عن حسابها', inst.length, inst.map(i => esc(i.name || 'قسط')));
+    if (unc.length) html += section('حركات بدون تصنيف', unc.length, cap(unc, 20).map(label));
+    $('integrityBody').innerHTML = html;
+  }
+
+  window.msIntegrityOpen = function () {
+    render();
+    $('integrityModal').classList.add('open');
+  };
 })();
 </script>
 </body>
