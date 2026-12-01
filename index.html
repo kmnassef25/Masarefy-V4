@@ -5625,6 +5625,40 @@ function saveRates()     { msStore.setRaw('msarifyi_rates', JSON.stringify(rates
 function saveBudgets()   { msStore.setRaw('msarifyi_budgets', JSON.stringify(budgets)); }
 function saveRecurring() { msStore.setRaw('msarifyi_recurring', JSON.stringify(recurringTxs)); }
 
+function isCardBillPayment(t) {
+  if (!t || !(t.ccPaymentId || t.cat === 'سداد بطاقة')) return false;
+  const card = (window.creditCards || []).find(c => c.id === t.cardId);
+  return !!card && (card.transactions || []).some(c => c.type === 'purchase' || c.type === 'fee');
+}
+function isLinkedInstPayment(t) {
+  if (!t || !t.instId || typeof installments === 'undefined') return false;
+  const inst = installments.find(i => i.id === t.instId);
+  return !!(inst && inst.linkedCardId);
+}
+function cardSpendTxs() {
+  const out = [];
+  (window.creditCards || []).forEach(card => {
+    const cur = card.currency || 'SAR';
+    const rate = cur === 'SAR' ? 1 : (rates[cur] || 1);
+    (card.transactions || []).forEach(c => {
+      const type = c.type === 'purchase' || c.type === 'fee' ? 'expense' : c.type === 'refund' ? 'income' : null;
+      const amount = Math.abs(Number(c.amount) || 0);
+      if (!type || !amount) return;
+      if (c.instId && !String(c.id).startsWith('cct_') && isLinkedInstPayment(c)) return;
+      out.push({
+        id: 'cc:' + card.id + ':' + c.id, type, name: c.name || 'بطاقة', amount, currency: cur, rate,
+        amountSAR: curToSAR(amount, cur), cat: c.cat || c.category || 'أخرى', date: c.date, time: c.time || '12:00',
+        note: c.note || '', account: 'cc_' + card.id, fromCard: true, cardId: card.id, cardName: card.name || 'بطاقة',
+        refundOf: type === 'income' ? c.id : undefined
+      });
+    });
+  });
+  return out;
+}
+function statTxs() {
+  return txs.filter(t => !isCardBillPayment(t) && !isLinkedInstPayment(t)).concat(cardSpendTxs());
+}
+
 // ── BASE CURRENCY CONVERSION ──
 // All amountSAR values are stored canonically in SAR.
 // toBase() converts SAR → currently selected base currency for display.
@@ -5800,14 +5834,14 @@ function renderHome() {
   const expByCat = {};            // month expense grouped by category
   const _accBal = {};             // accountId -> net SAR (income - expense), transfers included (matches old logic)
   const _nonTransfer = [];        // for "recent" list
-  for (const t of txs) {
+  for (const t of txs.concat(cardSpendTxs())) {
     const sar = t.amountSAR || 0;
     // account balance: by type, transfers included (same as old totalCashBase logic)
-    if (t.account) {
+    if (t.account && !t.fromCard) {
       if (t.type === 'income') _accBal[t.account] = (_accBal[t.account] || 0) + sar;
       else if (t.type === 'expense') _accBal[t.account] = (_accBal[t.account] || 0) - sar;
     }
-    if (t.isTransfer) continue;
+    if (t.isTransfer || isCardBillPayment(t) || isLinkedInstPayment(t)) continue;
     _nonTransfer.push(t);
     const d = t.date || '';
     if (t.type === 'expense') {
@@ -6228,13 +6262,15 @@ function renderHome() {
 }
 
 function updateSummary() {
-  const incSAR = txs.filter(t=>t.type==='income' && !t.isTransfer).reduce((s,t)=>s+t.amountSAR,0);
-  const expSAR = txs.filter(t=>t.type==='expense' && !t.isTransfer).reduce((s,t)=>s+t.amountSAR,0);
+  const st = statTxs();
+  const incSAR = st.filter(t=>t.type==='income' && !t.isTransfer).reduce((s,t)=>s+t.amountSAR,0);
+  const expSAR = st.filter(t=>t.type==='expense' && !t.isTransfer).reduce((s,t)=>s+t.amountSAR,0);
   const savSAR = savings.reduce((s,t)=>s+t.amountSAR,0);
-  const netSAR = incSAR - expSAR;
-  const totalMoney = netSAR + savSAR;
+  const cashNetSAR = txs.filter(t=>t.type==='income' && !t.isTransfer).reduce((s,t)=>s+t.amountSAR,0)
+    - txs.filter(t=>t.type==='expense' && !t.isTransfer).reduce((s,t)=>s+t.amountSAR,0);
+  const totalMoney = cashNetSAR + savSAR;
   const byCur = {};
-  txs.forEach(t => {
+  st.forEach(t => {
     if (t.isTransfer) return; // (#6) transfers cancel themselves out, exclude per-currency too
     if (!byCur[t.currency]) byCur[t.currency] = {inc:0,exp:0};
     if (t.type==='income') byCur[t.currency].inc += t.amount;
@@ -6249,12 +6285,12 @@ function updateSummary() {
     <div class="sum-inc">
       <div class="lbl">📥 إجمالي الدخل</div>
       <div class="val">${fmtBase(incSAR)}</div>
-      <div class="sub">${txs.filter(t=>t.type==='income' && !t.isTransfer).length} حركة</div>
+      <div class="sub">${st.filter(t=>t.type==='income' && !t.isTransfer).length} حركة</div>
     </div>
     <div class="sum-exp">
       <div class="lbl">📤 إجمالي المصروف</div>
       <div class="val">${fmtBase(expSAR)}</div>
-      <div class="sub">${txs.filter(t=>t.type==='expense' && !t.isTransfer).length} حركة</div>
+      <div class="sub">${st.filter(t=>t.type==='expense' && !t.isTransfer).length} حركة</div>
     </div>
     <div class="sum-sav">
       <div class="lbl">🏦 المدخرات</div>
@@ -6452,11 +6488,11 @@ function renderList(id, list) {
         if (oc) linkLine += `<div class="tx-link" style="font-size:11px;color:var(--accent);margin-top:3px">🎉 ${esc(oc.name || oc.type || 'مناسبة')}</div>`;
       }
       const pendingBadge = t.pending ? `<span class="badge pending-b">⏳ قيد الانتظار</span>` : '';
-      h += `<div class="tx-card ${t.type==='income'?'inc':t.type==='savings'?'sav':'exp'} ${t.pending?'is-pending':''}" data-tx-id="${esc(t.id)}" data-tx-kind="${t.type==='savings'?'sav':'tx'}" data-action="edit">
+      h += `<div class="tx-card ${t.type==='income'?'inc':t.type==='savings'?'sav':'exp'} ${t.pending?'is-pending':''}" data-tx-id="${esc(t.id)}" data-tx-kind="${t.fromCard?'card':t.type==='savings'?'sav':'tx'}"${t.fromCard?` data-card-id="${esc(t.cardId)}"`:''} data-action="edit">
         <div class="tx-emoji">${em}</div>
         <div class="tx-info">
           <div class="tx-name">${esc(t.name)}${t.recurring?'<span class="tx-flag">🔁</span>':''}</div>
-          <div class="tx-meta">${esc(t.cat)}${t.time?' · '+esc(t.time):''}${pendingBadge}</div>
+          <div class="tx-meta">${esc(t.cat)}${t.time?' · '+esc(t.time):''}${t.fromCard?' · 💳 '+esc(t.cardName):''}${pendingBadge}</div>
           ${tagsLine}
           ${splitsLine}${refundLine}${linkLine}
           ${t.note?`<div class="tx-note">📝 ${esc(t.note)}</div>`:''}${t.receipt?`<div style="margin-top:3px"><span class="receipt-icon-tx" data-action="view-receipt" data-tx-id="${esc(t.id)}">📎 إيصال</span></div>`:''}
@@ -6564,17 +6600,17 @@ function renderAll() {
   // (each with its own filter + sort + DOM build) was wasted work on every change.
   const tab = (typeof curTab !== 'undefined') ? curTab : 'all';
   if (tab === 'all') {
-    const allItems = [...applyFilters(txs), ...applyFilters(savings).map(s=>({...s,type:'savings'}))];
+    const allItems = [...applyFilters(statTxs()), ...applyFilters(savings).map(s=>({...s,type:'savings'}))];
     allItems.sort((a,b)=>((b.date||'')+(b.time||'')).localeCompare((a.date||'')+(a.time||'')));
     // ملخّص الفترة المعروضة (دخل/مصروف/صافي) فوق القائمة
     _renderAllSummary(allItems);
     renderList('allList', allItems);
   } else if (tab === 'income') {
-    var _incItems = applyFilters(txs.filter(t=>t.type==='income'));
+    var _incItems = applyFilters(statTxs().filter(t=>t.type==='income'));
     renderList('incList', _incItems);
     _renderTabSummary('incList', _incItems);
   } else if (tab === 'expense') {
-    var _expItems = applyFilters(txs.filter(t=>t.type==='expense'));
+    var _expItems = applyFilters(statTxs().filter(t=>t.type==='expense'));
     renderList('expList', _expItems);
     _renderTabSummary('expList', _expItems);
   } else if (tab === 'savings') {
@@ -6583,7 +6619,7 @@ function renderAll() {
   }
 
   updateSummary();
-  buildFilterChips([...txs,...savings]);
+  buildFilterChips([...statTxs(),...savings]);
   renderHome();
   // Re-apply hide state (#fix) — summary cards just got rebuilt
   if (typeof applyBalanceVisibility === 'function') applyBalanceVisibility();
@@ -6593,7 +6629,7 @@ function renderAll() {
 function renderBudget() {
   const el = document.getElementById('budgetList');
   const mKey = monthKey(listYear, listMonth);
-  const monthExp = txs.filter(t=>t.type==='expense' && (t.date||'').startsWith(mKey));
+  const monthExp = statTxs().filter(t=>t.type==='expense' && (t.date||'').startsWith(mKey));
   const spentByCat = {};
   monthExp.forEach(t => { spentByCat[t.cat] = (spentByCat[t.cat]||0) + t.amountSAR; });
 
@@ -6777,7 +6813,7 @@ function showCategoryDetail(cat, scope) {
   // كل الحركات في الفئة دي (حسب النوع)، باستثناء التحويلات
   let items;
   if (scope === 'savings') items = savings.filter(t => t.cat === cat);
-  else items = txs.filter(t => t.cat === cat && t.type === scope && !t.isTransfer);
+  else items = statTxs().filter(t => t.cat === cat && t.type === scope && !t.isTransfer);
 
   items = items.slice().sort((a,b)=>((b.date||'')+(b.time||'')).localeCompare((a.date||'')+(a.time||'')));
 
@@ -7980,8 +8016,8 @@ function restoreBackup(event) {
 function generateMonthlyReport() {
   const mKey = monthKey(listYear, listMonth);
   const monthName = arabicMonth(listYear, listMonth);
-  const monthIncs = txs.filter(t => t.type==='income' && !t.isTransfer && (t.date||'').startsWith(mKey));
-  const monthExps = txs.filter(t => t.type==='expense' && !t.isTransfer && (t.date||'').startsWith(mKey));
+  const monthIncs = statTxs().filter(t => t.type==='income' && !t.isTransfer && (t.date||'').startsWith(mKey));
+  const monthExps = statTxs().filter(t => t.type==='expense' && !t.isTransfer && (t.date||'').startsWith(mKey));
   const monthSavs = savings.filter(t => (t.date||'').startsWith(mKey));
   const incTotal = monthIncs.reduce((s,t)=>s+t.amountSAR, 0);
   const expTotal = monthExps.reduce((s,t)=>s+t.amountSAR, 0);
@@ -12733,13 +12769,13 @@ function openShareReport() {
   const today = new Date();
   const mKey = monthKey(today.getFullYear(), today.getMonth());
   const sym = BASE_LABELS[baseCurrency].sym;
-  const monthInc = txs.filter(t=>t.type==='income'&&!t.isTransfer&&(t.date||'').startsWith(mKey)).reduce((s,t)=>s+t.amountSAR,0);
-  const monthExp = txs.filter(t=>t.type==='expense'&&!t.isTransfer&&(t.date||'').startsWith(mKey)).reduce((s,t)=>s+t.amountSAR,0);
+  const monthInc = statTxs().filter(t=>t.type==='income'&&!t.isTransfer&&(t.date||'').startsWith(mKey)).reduce((s,t)=>s+t.amountSAR,0);
+  const monthExp = statTxs().filter(t=>t.type==='expense'&&!t.isTransfer&&(t.date||'').startsWith(mKey)).reduce((s,t)=>s+t.amountSAR,0);
   const monthSav = savings.filter(t=>(t.date||'').startsWith(mKey)).reduce((s,t)=>s+t.amountSAR,0);
   const net = monthInc - monthExp;
   const topCat = (() => {
     const cats = {};
-    txs.filter(t=>t.type==='expense'&&!t.isTransfer&&(t.date||'').startsWith(mKey)).forEach(t=>cats[t.cat]=(cats[t.cat]||0)+t.amountSAR);
+    statTxs().filter(t=>t.type==='expense'&&!t.isTransfer&&(t.date||'').startsWith(mKey)).forEach(t=>cats[t.cat]=(cats[t.cat]||0)+t.amountSAR);
     return Object.entries(cats).sort((a,b)=>b[1]-a[1])[0];
   })();
 
@@ -12762,8 +12798,8 @@ async function shareReport() {
   const today = new Date();
   const mKey = monthKey(today.getFullYear(), today.getMonth());
   const sym = BASE_LABELS[baseCurrency].sym;
-  const monthInc = txs.filter(t=>t.type==='income'&&!t.isTransfer&&(t.date||'').startsWith(mKey)).reduce((s,t)=>s+t.amountSAR,0);
-  const monthExp = txs.filter(t=>t.type==='expense'&&!t.isTransfer&&(t.date||'').startsWith(mKey)).reduce((s,t)=>s+t.amountSAR,0);
+  const monthInc = statTxs().filter(t=>t.type==='income'&&!t.isTransfer&&(t.date||'').startsWith(mKey)).reduce((s,t)=>s+t.amountSAR,0);
+  const monthExp = statTxs().filter(t=>t.type==='expense'&&!t.isTransfer&&(t.date||'').startsWith(mKey)).reduce((s,t)=>s+t.amountSAR,0);
   const net = monthInc - monthExp;
   const text = `📊 تقرير ${arabicMonth(today.getFullYear(), today.getMonth())}\n💰 الدخل: ${fmt(toBase(monthInc),0)} ${sym}\n💸 المصاريف: ${fmt(toBase(monthExp),0)} ${sym}\n${net>=0?'✅ فائض':'❌ عجز'}: ${net>=0?'+':''}${fmt(toBase(net),0)} ${sym}\n\n— مصاريفي`;
   try {
@@ -12942,6 +12978,10 @@ document.addEventListener('click', (e) => {
   const id = card.dataset.txId;
   const kind = card.dataset.txKind;
   const action = btn.dataset.action;
+  if (kind === 'card') {
+    if (typeof openCardDetail === 'function' && action !== 'view-receipt') openCardDetail(card.dataset.cardId);
+    return;
+  }
   if (action === 'edit') {
     if (kind === 'sav') editSav(id); else editTx(id);
   } else if (action === 'del') {
@@ -13509,8 +13549,8 @@ function openInvestments() {
 function exportPrintReport() {
   const mKey = monthKey(listYear, listMonth);
   const monthLabel = arabicMonth(listYear, listMonth);
-  const incTxs = txs.filter(t => t.type==='income' && !t.isTransfer && (t.date||'').startsWith(mKey));
-  const expTxs = txs.filter(t => t.type==='expense' && !t.isTransfer && (t.date||'').startsWith(mKey));
+  const incTxs = statTxs().filter(t => t.type==='income' && !t.isTransfer && (t.date||'').startsWith(mKey));
+  const expTxs = statTxs().filter(t => t.type==='expense' && !t.isTransfer && (t.date||'').startsWith(mKey));
   const incTot = incTxs.reduce((s,t)=>s+t.amountSAR,0);
   const expTot = expTxs.reduce((s,t)=>s+t.amountSAR,0);
 
@@ -25670,86 +25710,128 @@ setTimeout(() => {
   // many overlapping installments (Tabby/Tamara/Tasaheel), and
   // total historical cost of credit (murabaha profit + fees).
   // ═══════════════════════════════════════════════════════════
+  const CC_LEVELS = {
+    urgent: { label: 'عاجل', color: '#f85149', rank: 0 },
+    warn: { label: 'انتبه', color: '#f59e0b', rank: 1 },
+    tip: { label: 'نصيحة', color: 'var(--accent)', rank: 2 },
+    good: { label: 'تمام', color: '#3fb950', rank: 3 }
+  };
+  const ccDayWord = n => n === 1 ? 'يوم' : n === 2 ? 'يومين' : n <= 10 ? n + ' أيام' : n + ' يوم';
+
+  function ccAccruedProfit(card, ratePct) {
+    const day = d => Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)) / 86400000;
+    const todayN = day(today());
+    const evs = (card.transactions || [])
+      .map(t => ({ d: String(t.date || '').slice(0, 10), a: t.type === 'purchase' ? Math.abs(Number(t.amount) || 0) : (t.type === 'payment' || t.type === 'refund') ? -Math.abs(Number(t.amount) || 0) : 0 }))
+      .filter(e => /^\d{4}-\d{2}-\d{2}$/.test(e.d) && e.a !== 0 && day(e.d) <= todayN)
+      .sort((x, y) => x.d < y.d ? -1 : x.d > y.d ? 1 : 0);
+    if (!evs.length) return 0;
+    let bal = Number(card.balanceAdjust) || 0, total = 0, prev = day(evs[0].d);
+    for (const e of evs) {
+      const n = day(e.d);
+      if (bal > 0) total += bal * (n - prev) * ratePct / 3000;
+      bal += e.a;
+      if (bal <= 0.5) { bal = 0; total = 0; }
+      prev = n;
+    }
+    if (bal > 0) total += bal * (todayN - prev) * ratePct / 3000;
+    return total;
+  }
+
   function computeCCAdviceTips(card, r, pd) {
     const tips = [];
-    const cardSym = symFor(card.currency);
+    const s = symFor(card.currency);
+    const owed = Math.max(0, r.balance);
+    const add = (level, icon, title, text, action) => tips.push({ level, icon, title, text, action, color: CC_LEVELS[level].color, rank: CC_LEVELS[level].rank });
 
-    // 1) Total historical cost of credit (gross murabaha profit + fees charged)
-    const _ft = window.ccFeeTotals ? window.ccFeeTotals(card) : null;
-    const grossFees = _ft ? _ft.gross : (card.transactions||[]).filter(t=>t.type==='fee').reduce((s,t)=>s+Math.abs(Number(t.amount)||0),0);
-    if (grossFees > 0) {
-      const _refunded = _ft ? _ft.credits : 0;
-      tips.push({
-        icon:'💸', color:'#f59e0b',
-        title:'إجمالي تكلفة الائتمان',
-        text: _refunded > 0
-          ? `البنك خصم عليك ${fmt(grossFees)} ${cardSym} ربح ورسوم مرابحة ورجّع لك منها ${fmt(_refunded)}. يعني اللي اتحسب عليك فعلًا من كل الكشوفات المسجّلة ${fmt(_ft.net)} ${cardSym}. ده الرقم اللي يستاهل تراجعه لو عايز تقلل التكلفة.`
-          : `اتحصّل عليك ${fmt(grossFees)} ${cardSym} رسوم وفوائد مرابحة إجمالاً على البطاقة دي من كل الكشوفات المسجّلة عندك. ده الرقم اللي يستاهل تراجعه لو عايز تقلل التكلفة.`
-      });
+    if (pd.pastDue > 0.5) {
+      add('urgent', '🚨', 'متأخرات من شهور سابقة', `${fmt(pd.pastDue)} ${s} لسه مش مسددة وداخلة في الحد الأدنى.`, 'سدد المتأخرات الأول');
     }
 
-    // 2) Minimum-only payment pattern across recent closed periods
-    const allPeriods = listPeriods(card);
-    const closedPeriods = allPeriods.filter(p => p !== pd.currentPeriodKey);
-    const recentStmts = closedPeriods.slice(0, 3).map(p => calcStatement(card, p));
-    const minOnlyCount = recentStmts.filter(s => s.closing > 0 && s.payments > 0 && s.payments <= s.minDue * 1.2).length;
-    if (recentStmts.length >= 2 && minOnlyCount >= Math.min(2, recentStmts.length)) {
-      tips.push({
-        icon:'⚠️', color:'#f85149',
-        title:'بتسدد قريب من الحد الأدنى بس',
-        text:`في آخر ${recentStmts.length} كشوفات، مدفوعاتك كانت قريبة من الحد الأدنى بس. البنك نفسه بيوضح في كشوفاته إن سداد الحد الأدنى بس على مبلغ ٧٠٠٠ ريال ممكن ياخد ٧٠ شهر ويكلفك ٤٬٤٢٣ ريال فوائد إضافية. أي مبلغ تزوده فوق الحد الأدنى بيقلل الفايدة فعلياً.`
-      });
-    }
-
-    // 3) Too many overlapping installment sources (BNPL + Tasaheel)
-    let linkedCount = 0;
-    try {
-      if (Array.isArray(window.installments)) {
-        linkedCount = window.installments.filter(i => i.linkedCardId===card.id && (Number(i.paidMonths)||0) < Number(i.totalMonths||0)).length;
+    if (owed > 0 && pd.daysUntilDue !== null && pd.daysUntilDue <= 10) {
+      const d = pd.daysUntilDue;
+      const rest = Math.max(0, owed - pd.minimumDue);
+      const amounts = `الحد الأدنى ${fmt(pd.minimumDue)} ${s} والرصيد كامل ${fmt(owed)} ${s}.`;
+      if (d < 0) {
+        add('urgent', '⏰', `السداد متأخر ${ccDayWord(-d)}`, `ميعاد الاستحقاق كان ${pd.dueDateText}. ${amounts}`, 'ادفع الحد الأدنى على الأقل النهاردة');
+      } else {
+        const when = d === 0 ? 'السداد النهاردة' : `السداد بعد ${ccDayWord(d)}`;
+        const profit = rest > 0 ? ` لو سددت الحد الأدنى بس، الربح التقريبي ${fmt(rest * r.profitRate / 100)} ${s}.` : '';
+        add(d <= 3 ? 'urgent' : 'warn', '📅', when, `الاستحقاق ${pd.dueDateText}. ${amounts}${profit}`, 'ادفع الكامل قبل التاريخ عشان ما يتحسبش ربح، وأقل حاجة الحد الأدنى');
       }
-    } catch(e){}
-    if (linkedCount >= 3) {
-      tips.push({
-        icon:'📋', color:'#7c3aed',
-        title:'عندك أقساط كتير شغالة',
-        text:`عندك ${linkedCount} أقساط نشطة على البطاقة دي (زي تساهيل أو تابي/تمارا). كل قسط جديد بيتراكم فوق اللي قبله وبيزود الفايدة الشهرية. حاول توقف أي قسط جديد لحد ما القديم يقفل.`
-      });
     }
 
-    // 4) Credit utilization
+    if (owed > 0) {
+      const late = pd.daysUntilDue !== null && pd.daysUntilDue < 0;
+      const accrued = ccAccruedProfit(card, r.profitRate);
+      const perDay = owed * r.profitRate / 3000;
+      const base = accrued > 0.005 ? `الربح اللي اتراكم على الرصيد غير المسدد لحد النهاردة حوالي ${fmt(accrued)} ${s}. ` : '';
+      const cond = late ? 'وده بيتحسب عليك فعليًا لأن الاستحقاق عدّى.' : 'وبيتحسب عليك لو الكشف ما اتسددش كامل في ميعاده.';
+      add(late ? 'warn' : 'tip', '🧮', late ? 'تكلفة التأخير لحد دلوقتي' : 'اللي نازل عليك لو ما سددتش', `${base}كل يوم زيادة بيضيف حوالي ${fmt(perDay)} ${s} على الرصيد ${fmt(owed)} ${s}. ${cond} رسوم التأخير الرسمية (لو في) مش داخلة في الرقم، راجعها مع البنك.`, `سدد ${fmt(owed)} ${s} كامل عشان تقفل الربح`);
+    }
+
+    const recentStmts = listPeriods(card).filter(p => p !== pd.currentPeriodKey).slice(0, 3).map(p => calcStatement(card, p));
+    const minOnly = recentStmts.filter(x => x.closing > 0 && x.payments > 0 && x.payments <= x.minDue * 1.2);
+    if (recentStmts.length >= 2 && minOnly.length >= 2) {
+      const avgPaid = minOnly.reduce((a, x) => a + x.payments, 0) / minOnly.length;
+      const avgMin = minOnly.reduce((a, x) => a + x.minDue, 0) / minOnly.length;
+      add('warn', '⚠️', 'بتسدد الحد الأدنى بس', `في ${minOnly.length} من آخر ${recentStmts.length} كشوفات دفعت في المتوسط ${fmt(avgPaid)} ${s} والحد الأدنى كان ${fmt(avgMin)} ${s}. كده الرصيد بيفضل والربح بيتحسب كل شهر.`, 'ارفع الدفعة الشهرية فوق الحد الأدنى وجرّب الحاسبة تحت');
+    }
+
     if (r.limit > 0) {
-      if (r.utilization >= 70) {
-        tips.push({
-          icon:'📈', color:'#f85149',
-          title:'نسبة استخدام مرتفعة',
-          text:`بتستخدم ${r.utilization.toFixed(0)}% من حدك الائتماني (${fmt0(r.limit)} ${cardSym}). النسبة العالية بتزود مبلغ الفايدة الشهرية وبتقلل مرونتك في الطوارئ. حاول تنزلها تحت ٣٠-٤٠٪.`
-        });
-      } else if (r.utilization > 0 && r.utilization <= 10) {
-        tips.push({
-          icon:'✅', color:'#3fb950',
-          title:'استخدام صحي',
-          text:`بتستخدم بس ${r.utilization.toFixed(0)}% من حدك الائتماني — نسبة ممتازة.`
-        });
-      }
+      const pct = Math.round(r.utilization);
+      const usage = `مستخدم ${fmt0(owed)} من ${fmt0(r.limit)} ${s} (${pct}٪) والمتاح ${fmt0(r.available)} ${s}.`;
+      if (pct >= 90) add('urgent', '📈', 'قربت تخلّص حد البطاقة', usage, 'سدد جزء قبل أي شراء جديد');
+      else if (pct >= 70) add('warn', '📈', 'استخدام مرتفع', `${usage} النسبة العالية بتقلل مرونتك في الطوارئ.`, 'نزّلها تحت 30٪ بالسداد');
+      else if (pct >= 30) add('tip', '📊', 'استخدام متوسط', usage, 'حاول تفضل تحت 30٪ من الحد');
+      else if (owed > 0) add('good', '✅', 'استخدام صحي', usage, null);
+    } else {
+      add('tip', '🧾', 'حد البطاقة مش مسجّل', 'من غير الحد مش هقدر أحسب نسبة الاستخدام ولا المتاح.', 'عدّل البطاقة وضيف الحد الائتماني');
     }
 
-    return tips;
+    if (pd.installmentsCount >= 3) {
+      add('warn', '📋', 'أقساط كتير على البطاقة', `${pd.installmentsCount} أقساط شغالة (تساهيل أو تابي أو تمارا) بإجمالي ${fmt(pd.installmentsMonthly)} ${s} كل شهر، وده جزء ثابت من الحد الأدنى.`, 'وقّف أي قسط جديد لحد ما قسط يخلص');
+    }
+
+    const _ft = window.ccFeeTotals ? window.ccFeeTotals(card) : null;
+    const grossFees = _ft ? _ft.gross : (card.transactions || []).filter(t => t.type === 'fee').reduce((a, t) => a + Math.abs(Number(t.amount) || 0), 0);
+    if (grossFees > 0) {
+      const refunded = _ft ? _ft.credits : 0;
+      add('tip', '💸', 'إجمالي تكلفة الائتمان', refunded > 0
+        ? `اتخصم عليك ${fmt(grossFees)} ${s} ربح ورسوم، ورجّع لك البنك ${fmt(refunded)} ${s}. الصافي ${fmt(_ft.net)} ${s} من كل الكشوفات المسجّلة.`
+        : `اتحسب عليك ${fmt(grossFees)} ${s} ربح ورسوم من كل الكشوفات المسجّلة.`, 'السداد الكامل قبل الاستحقاق بيوقف الرسوم الجديدة');
+    }
+
+    if (owed === 0) {
+      add('good', '✅', 'مفيش مستحق', r.limit > 0 ? `رصيدك صفر والمتاح كل الحد ${fmt0(r.limit)} ${s}.` : 'رصيدك صفر.', null);
+    }
+
+    return tips.sort((x, y) => x.rank - y.rank);
   }
   window.computeCCAdviceTips = computeCCAdviceTips;
 
+  function ccTipHtml(t) {
+    return `<div style="background:var(--card);border-right:3px solid ${t.color};border-radius:12px;padding:10px 12px;margin-bottom:8px;font-size:13px;line-height:1.7">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:3px">
+        <span style="font-weight:600">${t.icon} ${esc(t.title)}</span>
+        <span style="font-size:11px;font-weight:600;color:${t.color};border:0.5px solid ${t.color};border-radius:8px;padding:1px 8px;flex-shrink:0">${CC_LEVELS[t.level].label}</span>
+      </div>
+      <div>${esc(t.text)}</div>
+      ${t.action ? `<div style="margin-top:5px;font-weight:600;color:var(--accent)">👉 ${esc(t.action)}</div>` : ''}
+    </div>`;
+  }
+
   function buildCCAdviceHTML(card, r, pd) {
     const tips = computeCCAdviceTips(card, r, pd);
+    const hot = tips.filter(t => t.rank <= 1).length;
+    const rest = tips.length - 4;
     let html = `<div style="background:var(--card2);border-radius:12px;padding:14px;margin-bottom:14px">
-      <div style="font-weight:600;font-size:13px;margin-bottom:10px">💡 نصائح لهذه البطاقة</div>`;
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px"><span style="font-weight:600;font-size:13px">💡 نصائح لهذه البطاقة</span>${hot > 0 ? `<span style="font-size:11px;font-weight:600;color:#f85149">${hot} محتاج تصرف</span>` : ''}</div>`;
     if (tips.length === 0) {
-      html += `<div style="text-align:center;color:var(--muted);font-size:13px;padding:6px 0 12px">مفيش تنبيهات دلوقتي — استمر كده 👍</div>`;
+      html += `<div style="text-align:center;color:var(--muted);font-size:13px;padding:6px 0 12px">مفيش ملاحظات على البطاقة دلوقتي</div>`;
     } else {
-      tips.forEach(t => {
-        html += `<div style="background:var(--card);border-right:3px solid ${t.color};border-radius:12px;padding:10px 12px;margin-bottom:8px;font-size:13px;line-height:1.7">
-          <div style="font-weight:600;color:${t.color};margin-bottom:3px">${t.icon} ${esc(t.title)}</div>
-          <div style="color:var(--text)">${esc(t.text)}</div>
-        </div>`;
-      });
+      html += tips.slice(0, 4).map(ccTipHtml).join('');
+      if (rest > 0) html += `<details style="margin-bottom:8px"><summary style="cursor:pointer;font-size:13px;font-weight:600;color:var(--accent);padding:4px 0 8px">عرض ${rest === 1 ? 'نصيحة تانية' : rest + ' نصايح تانية'}</summary>${tips.slice(4).map(ccTipHtml).join('')}</details>`;
     }
     html += `
       <div style="background:var(--card);border-radius:12px;padding:12px;margin-top:2px">
@@ -29564,11 +29646,39 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
   }
   function pad2(n) { return String(n).padStart(2, '0'); }
 
+  function parseBnplSms(s0, now) {
+    const store = s0.match(/(?:المتجر|Store|Merchant)\s*:\s*(.+)/i);
+    const amt = s0.match(new RegExp('(?:الطلب|قيمة\\s+الطلب|المبلغ|Order(?:\\s+amount)?|Amount|Total)\\s*:\\s*(' + CCY_RE + ')?\\s*' + NUM_RE + '\\s*(' + CCY_RE + ')?', 'i'));
+    const split = s0.match(/(?:مقسمة|مقسّمة|مقسم)\s+(?:إلى|الى|على)\s*(\d+)|split\s+(?:in|into)\s*(\d+)|pay\s+in\s*(\d+)/i);
+    const brand = /tamara|تمارا/i.test(s0) ? 'tamara' : /tabby|تابي/i.test(s0) ? 'tabby' : '';
+    if (!store || !amt || !(split || brand)) return null;
+    const amount = num(amt[2]);
+    if (!(amount > 0)) return null;
+    let date = null, dateGuess = false;
+    const dm = s0.match(/(?:التاريخ|Date)\s*:\s*(\d{1,4})[\/.-](\d{1,2})[\/.-](\d{1,4})/i);
+    if (dm) {
+      const g = slashDate(+dm[1], +dm[2], +dm[3], dm[1].length, dm[3].length, now);
+      if (g) date = g.y + '-' + pad2(g.mo) + '-' + pad2(g.d);
+    }
+    if (!date) { date = now.getFullYear() + '-' + pad2(now.getMonth() + 1) + '-' + pad2(now.getDate()); dateGuess = true; }
+    const merchant = store[1].replace(/\s+/g, ' ').trim();
+    const ccy = ccyOf(amt[1] || amt[3] || 'SAR');
+    const parts = split ? +(split[1] || split[2] || split[3]) : 0;
+    return {
+      ok: true, kind: 'installment', dir: 'out', cardType: 'other', ccy, amount, last4: null, toLast4: null, merchant, party: '',
+      date, time: pad2(now.getHours()) + ':' + pad2(now.getMinutes()), dateGuess, timeGuess: true, avail: null, fxRemaining: null,
+      provider: brand || 'tabby', parts: parts >= 2 && parts <= 24 ? parts : 0,
+      key: ['INST', ccy, amount, date, merchant.toUpperCase().replace(/[^A-Z0-9]/g, '')].join('|')
+    };
+  }
+
   function parseBankSms(raw, now) {
     const s0 = norm(raw);
     const lines = s0.split(/\r?\n| \/ /).map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
     let t = s0.replace(/\s+/g, ' ').trim();
     if (!t) return { ok: false };
+    const bnpl = parseBnplSms(s0, now);
+    if (bnpl) return bnpl;
 
     // time, then date (both cut out of `work`, so they never leak into the merchant)
     let time = null, date = null, dateGuess = false, timeGuess = false;
@@ -29748,10 +29858,12 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
     return p.cardType === 'credit' ? (asC || asW) : (asW || asC);
   }
   function isDup(key) {
-    return TXS().some(t => t.smsKey === key) || (window.creditCards || []).some(c => (c.transactions || []).some(t => t.smsKey === key));
+    return TXS().some(t => t.smsKey === key) || (window.creditCards || []).some(c => (c.transactions || []).some(t => t.smsKey === key))
+      || (typeof installments !== 'undefined' && installments.some(i => i.smsKey === key));
   }
 
-  const KIND_LBL = { purchase: 'شراء', bill: 'سداد', transfer: 'تحويل', income: 'إيداع' };
+  const KIND_LBL = { purchase: 'شراء', bill: 'سداد', transfer: 'تحويل', income: 'إيداع', installment: 'قسط' };
+  const PROV_LBL = { tabby: 'تابي', tamara: 'تمارا' };
   const CARD_LBL = { credit: 'بطاقة ائتمان', debit: 'بطاقة خصم', visa: 'بطاقة فيزا', account: 'حساب', other: '' };
   const KIND_ICO = { purchase: '🛍️', bill: '🧾', transfer: '↔️', income: '⬇️' };
   const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
@@ -29798,6 +29910,11 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
       setOff(!live.length || ready !== live.length); return;
     }
     if (!C || !C.p) return;
+    if (C.p.kind === 'installment') {
+      const needCatI = !C.catOk, sugI = needCatI ? C.sug : null;
+      b.textContent = !C.months ? 'اختار عدد الشهور عشان تحفظ' : sugI ? 'تأكيد ' + sugI.cat + ' وحفظ القسط' : needCatI ? 'اختار الفئة عشان تحفظ' : 'حفظ القسط';
+      setOff(!C.months || (needCatI && !sugI)); return;
+    }
     const t = window.txType, needCat = (t === 'expense' || t === 'income') && !C.catOk;
     const sug = needCat && t === 'expense' ? C.sug : null;
     b.textContent = !C.walletOk ? 'اختار المحفظة عشان تحفظ' : sug ? 'تأكيد ' + sug.cat + ' وحفظ' : needCat ? 'اختار الفئة عشان تحفظ' : (NORMAL_LBL[t] || 'حفظ');
@@ -29853,6 +29970,57 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
       '<div class="ms-sc-meta">' + chips.map(c => '<span class="ms-sms-tag' + (c.warn ? ' warn' : '') + '">' + esc(c.t) + '</span>').join('') + '</div>' +
       '<div class="ms-sc-links"><button type="button" onclick="msSmsBox(!document.getElementById(\'msSmsBox\').offsetParent)">عرض الرسالة</button><button type="button" id="msSmsEditLnk" onclick="msSmsEdit()">تعديل التفاصيل</button><button type="button" onclick="msSmsClear()">مسح</button></div>';
   }
+  function instCard() {
+    const p = C.p, months = C.months || 0;
+    const opts = [...new Set([2, 3, 4, 6, 12].concat(p.parts ? [p.parts] : []))].sort((a, b) => a - b);
+    const chips = opts.map(n => '<button type="button" class="ms-sb-chip' + (months === n ? ' on' : (!months && p.parts === n ? ' sug' : '')) + '" onclick="msSmsMonths(' + n + ')">' + (n === 2 ? 'شهرين' : n + (n <= 10 ? ' شهور' : ' شهر')) + '</button>').join('');
+    $('msSmsCard').innerHTML =
+      '<div class="ms-sc-top"><div class="ms-sc-ico">📆</div><div class="ms-sc-mid"><div class="ms-sc-mer" dir="auto">' + esc(p.merchant) + '</div><div class="ms-sc-sub">قسط ' + esc(PROV_LBL[p.provider] || p.provider) + (p.parts ? ' · دفعة مقسمة إلى ' + p.parts : '') + '</div></div>' +
+      '<div class="ms-sc-amt ms-money">' + esc(fmt(p.amount)) + ' ' + esc(sym(p.ccy)) + (months ? '<small>' + esc(fmt(p.amount / months)) + ' ' + esc(sym(p.ccy)) + ' كل شهر</small>' : '') + '</div></div>' +
+      '<div class="ms-sc-meta"><span class="ms-sms-tag' + (p.dateGuess ? ' warn' : '') + '">' + esc(dLabel(p.date)) + (p.dateGuess ? ' (لحظة اللصق)' : '') + '</span>' + (isDup(p.key) ? '<span class="ms-sms-tag warn">الرسالة دي متسجلة قبل كده</span>' : '') + '</div>' +
+      '<div class="ms-sb-lbl" style="margin-top:12px">هتقسمها على كام شهر؟</div><div class="ms-sb-chips" style="padding-bottom:0">' + chips + '</div>' +
+      '<div class="ms-sc-links"><button type="button" onclick="msSmsBox(!document.getElementById(\'msSmsBox\').offsetParent)">عرض الرسالة</button><button type="button" onclick="msSmsClear()">مسح</button></div>';
+  }
+  window.msSmsMonths = function (n) {
+    if (!C || !C.p || C.p.kind !== 'installment') return;
+    C.months = n; instCard(); refresh();
+  };
+  function fillInstallment(p) {
+    window.selType('expense');
+    const sg = suggest(p), grid = $('expCatGrid');
+    grid.querySelectorAll('.cat-btn').forEach(b => b.classList.remove('sel', 'sug'));
+    window.selECat = sg ? sg.cat : '';
+    if (sg) { const chip = chipOf(sg.cat); chip.classList.add('sug'); chip.classList.remove('ms-hide'); }
+    grid.dispatchEvent(new Event('click'));
+    C.sug = sg; C.walletOk = true; C.plan = null; C.months = 0;
+    instCard();
+    mode('ms-sms-needw', false);
+  }
+  function saveInstallmentFromSms() {
+    const p = C.p;
+    if (isDup(p.key)) { showAlert('الرسالة دي متسجلة قبل كده', 'error'); return false; }
+    if (!C.months) { showAlert('اختار عدد الشهور الأول', 'error'); return false; }
+    if (!C.catOk) {
+      if (C.sug && window.selECat === C.sug.cat) C.catOk = true;
+      else { showAlert('اختار الفئة الأول', 'error'); return false; }
+    }
+    const cat = window.selECat, k = mk(p.merchant), now = new Date();
+    if (k) { const r = catRules(); if (r[k] !== cat) { r[k] = cat; window.msStore.setRaw(CAT_KEY, JSON.stringify(r)); } }
+    installments.push({
+      id: 'inst_' + Date.now(), name: p.merchant, totalAmount: p.amount, monthlyPayment: p.amount / C.months, totalMonths: C.months,
+      currency: p.ccy, day: +p.date.slice(8, 10), cat, paidMonths: 0, startMonth: monthKey(now.getFullYear(), now.getMonth()), lastPaidMonth: null,
+      provider: p.provider, store: p.merchant, nextDue: p.date, payAccountId: '', fees: 0, payments: [], smsKey: p.key
+    });
+    saveInstallments();
+    const months = C.months;
+    C = null; window.__smsCtx = null;
+    closeModal();
+    if (typeof renderInstallments === 'function') renderInstallments();
+    if (typeof updateMenuCounts === 'function') updateMenuCounts();
+    if (typeof renderAll === 'function') renderAll();
+    toast('اتسجل قسط ' + p.merchant + ' على ' + months + ' شهور', 'success');
+    return false;
+  }
   window.msSmsEdit = function () {
     const s = sheet(); if (!s) return;
     const on = s.classList.toggle('ms-sms-edit');
@@ -29868,7 +30036,7 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
     const seen = new Set(), rows = []; let skipped = 0;
     parts.forEach(t => {
       const p = window.parseNbeSms(t);
-      if (!p.ok || !SUPPORTED[p.ccy]) { skipped++; return; }
+      if (!p.ok || !SUPPORTED[p.ccy] || p.kind === 'installment') { skipped++; return; }
       const pl = plan(p, null);
       rows.push({ p, pl, cat: '', catOk: false, acc: '', dup: isDup(p.key) || seen.has(p.key), done: false });
       seen.add(p.key);
@@ -29970,7 +30138,7 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
     C = { p, catOk: false, sug: null, cardId: keepCard, walletOk: true, plan: null };
     window.__smsCtx = C;
     info.textContent = ''; boxOpen = false;
-    fill(p, plan(p, keepCard));
+    if (p.kind === 'installment') fillInstallment(p); else fill(p, plan(p, keepCard));
     view(); refresh();
   };
   window.msSmsPaste = async function () {
@@ -30014,6 +30182,7 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
   window.msSmsGate = function () {
     if (B) { if (B.running) return true; saveBatch(); return false; }
     if (!C || !C.p) return true;
+    if (C.p.kind === 'installment') return saveInstallmentFromSms();
     if (isDup(C.p.key)) { showAlert('الرسالة دي متسجلة قبل كده', 'error'); return false; }
     if (!C.walletOk) { showAlert('اختار المحفظة الأول', 'error'); return false; }
     const t = window.txType;
@@ -30949,6 +31118,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:none;}
 .ms-sb-chips{display:flex;flex-wrap:wrap;gap:6px;padding:0 0 12px;max-height:170px;overflow:auto;}
 .ms-sb-chip{font-size:12px;padding:6px 10px;border-radius:10px;border:0.5px solid var(--border);background:var(--card2);color:var(--text);font-family:inherit;cursor:pointer;}
 .ms-sb-chip.on{border-color:var(--accent);color:var(--accent);}
+.ms-sb-chip.sug{border:0.5px dashed var(--accent);color:var(--accent);background:transparent;}
 .ms-sb-lbl{font-size:11px;color:var(--muted);margin:0 0 6px;}
 .ms-sb-note{font-size:11px;color:var(--muted);margin:8px 2px 12px;text-align:center;}
 .eg-card{position:relative;overflow:hidden;direction:ltr;margin:0 0 12px;border-radius:16px;border:0.5px solid rgba(60,200,190,.28);background:linear-gradient(90deg,#122940 0%,#12283e 45%,#172f47 100%);color:#fff;cursor:pointer;-webkit-tap-highlight-color:transparent;}
