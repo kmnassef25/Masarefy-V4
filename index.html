@@ -3951,6 +3951,7 @@ button, .menu-row, .tx-card {
       <input class="rate-inp" id="fRate" type="number" step="0.01" placeholder="0.00" oninput="updateRatePreview()"/>
     </div>
 
+    <div id="msQuick" class="ms-quick" style="display:none"></div>
     <div class="form-row ms-name"><input class="form-inp" id="fName" placeholder="اسم الحركة، مثال: قهوة" aria-label="اسم الحركة"/></div>
 
     <div id="incCatSec" style="display:none"><div class="form-row"><div class="form-lbl">الفئة</div><div class="inc-grid ms-chips" id="incCatGrid">
@@ -3986,6 +3987,7 @@ button, .menu-row, .tx-card {
           <button class="cat-btn" data-cat="صيانة" onclick="selEC(this)"><span class="ci">🔧</span>صيانة</button>
           
           <button class="cat-btn" data-cat="ملابس" onclick="selEC(this)"><span class="ci">👕</span>ملابس</button>
+          <button class="cat-btn" data-cat="تسوق" onclick="selEC(this)"><span class="ci">🛍️</span>تسوق</button>
           <button class="cat-btn" data-cat="صحة" onclick="selEC(this)"><span class="ci">💊</span>صحة</button>
           <button class="cat-btn" data-cat="صيدلية" onclick="selEC(this)"><span class="ci">💉</span>صيدلية</button>
           <button class="cat-btn" data-cat="ترفيه" onclick="selEC(this)"><span class="ci">🎬</span>ترفيه</button>
@@ -4009,6 +4011,7 @@ button, .menu-row, .tx-card {
           <button class="cat-btn" data-cat="حيوانات" onclick="selEC(this)"><span class="ci">🐾</span>حيوانات</button>
           <button class="cat-btn" id="catOtherBtn" data-cat="أخرى" onclick="selEC(this)"><span class="ci">💸</span>أخرى</button>
         </div></div></div>
+    <div id="msBudgetHint" class="ms-hintbox" style="display:none"></div>
     <div id="savCatSec" style="display:none"><div class="form-row"><div class="form-lbl">الفئة</div><div class="sav-grid ms-chips" id="savCatGrid">
           <button class="sav-btn sel" data-cat="بنك" onclick="selSC(this)"><span class="ci">🏦</span>بنك</button>
           <button class="sav-btn" data-cat="ذهب" onclick="selSC(this)"><span class="ci">🪙</span>ذهب</button>
@@ -4038,6 +4041,7 @@ button, .menu-row, .tx-card {
     </div>
     <div class="form-row ms-wallet"><div class="form-lbl">المحفظة</div><select class="form-inp" id="fAccount" aria-label="المحفظة"></select><div id="savDeductHint" class="ms-hint" style="display:none">هيتخصم من المحفظة دي ويزيد في المدخرات</div></div>
 
+    <div id="msCardHint" class="ms-hintbox" style="display:none"></div>
     <div class="ms-more" id="msMore">
       <button type="button" class="ms-more-head" onclick="msMoreToggle()"><span><span class="ms-more-t">خيارات إضافية</span><span class="ms-more-s">ملاحظة، إيصال، تكرار، وسوم</span></span><svg class="ic" aria-hidden="true"><use href="#ti-chevron-left"/></svg></button>
       <div class="ms-more-body">
@@ -7095,6 +7099,7 @@ function editTx(id) {
   document.querySelector('#modal .modal-title').textContent='✏️ تعديل الحركة';
   // V27: pre-select the linked occasion if any
   populateOccasionPicker(t.occId || null);
+  if (window.msAddTxRefresh) window.msAddTxRefresh();
   document.getElementById('modal').classList.add('open');
 }
 function editSav(id) {
@@ -7120,6 +7125,7 @@ function editSav(id) {
   selSCat=t.cat;
   document.querySelectorAll('#savCatGrid .sav-btn').forEach(b=>b.classList.toggle('sel',b.dataset.cat===t.cat));
   document.querySelector('#modal .modal-title').textContent='✏️ تعديل المدخرات';
+  if (window.msAddTxRefresh) window.msAddTxRefresh();
   document.getElementById('modal').classList.add('open');
 }
 
@@ -7190,6 +7196,7 @@ function openModal() {
   document.querySelector('#modal .modal-title').textContent='إضافة حركة جديدة';
   // V27: populate occasion picker (empty selection)
   populateOccasionPicker(null);
+  if (window.msAddTxRefresh) window.msAddTxRefresh();
   document.getElementById('modal').classList.add('open');
 }
 function closeModal() { document.getElementById('modal').classList.remove('open'); }
@@ -27747,8 +27754,9 @@ setTimeout(() => {
     // دخل/مصروف الشهر الجاري
     var _now = new Date();
     var _ym = _now.getFullYear()+'-'+String(_now.getMonth()+1).padStart(2,'0');
-    var monthInc = t.filter(x=>x.type==='income' && !x.isTransfer && (x.date||'').slice(0,7)===_ym).reduce((a,x)=>a+(x.amountSAR||0),0);
-    var monthExp = t.filter(x=>x.type==='expense' && !x.isTransfer && (x.date||'').slice(0,7)===_ym).reduce((a,x)=>a+(x.amountSAR||0),0);
+    var st = statTxs();
+    var monthInc = st.filter(x=>x.type==='income' && !x.isTransfer && (x.date||'').slice(0,7)===_ym).reduce((a,x)=>a+(x.amountSAR||0),0);
+    var monthExp = st.filter(x=>x.type==='expense' && !x.isTransfer && (x.date||'').slice(0,7)===_ym).reduce((a,x)=>a+(x.amountSAR||0),0);
     return { inc, exp, sav, net: inc-exp, total: liquid, liquid, debt, netWorth, byCur, incCount, expCount, monthInc, monthExp };
   }
 
@@ -27798,7 +27806,7 @@ setTimeout(() => {
         var pd = typeof window.calcPaymentDue === 'function' ? window.calcPaymentDue(c) : null;
         if (!pd || pd.daysUntilDue == null) return;
         var card = { k: 'card', id: c.id, icon: window.msIcon('credit-card'), title: c.name || 'بطاقة', cur: c.currency || 'SAR', days: pd.daysUntilDue };
-        if (pd.minimumDue > 0) out.push(Object.assign(card, { sub: 'الحد الأدنى · ' + pd.dueDateText + (pd.totalOutstanding > pd.minimumDue ? ' · الكامل ' + _fmt(pd.totalOutstanding, 0) : ''), amount: pd.minimumDue }));
+        if (pd.minimumDue > 0) out.push(Object.assign(card, { sub: pd.daysUntilDue >= 0 && pd.daysUntilDue <= 5 && pd.totalOutstanding > pd.minimumDue ? 'الحد الأدنى · ادفع الكامل ' + _fmt(pd.totalOutstanding, 0) + ' قبل ' + pd.dueDateText + ' عشان ما يتحسبش ربح' : 'الحد الأدنى · ' + pd.dueDateText + (pd.totalOutstanding > pd.minimumDue ? ' · الكامل ' + _fmt(pd.totalOutstanding, 0) : ''), amount: pd.minimumDue }));
         else if (pd.totalOutstanding > 0 && pd.daysUntilDue >= 0) out.push(Object.assign(card, { sub: 'سداد كامل لتفادي الأرباح · ' + pd.dueDateText, amount: pd.totalOutstanding, optional: true }));
       });
     }catch(e){}
@@ -27845,7 +27853,7 @@ setTimeout(() => {
   function monthFigures(now){
     now = now || new Date();
     var ym = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0'), inc = 0, exp = 0;
-    (Array.isArray(txs) ? txs : []).forEach(function(x){ if (!x || x.isTransfer || String(x.date || '').slice(0, 7) !== ym) return; if (x.type === 'income') inc += _n(x.amountSAR); else if (x.type === 'expense') exp += _n(x.amountSAR); });
+    statTxs().forEach(function(x){ if (!x || x.isTransfer || String(x.date || '').slice(0, 7) !== ym) return; if (x.type === 'income') inc += _n(x.amountSAR); else if (x.type === 'expense') exp += _n(x.amountSAR); });
     var sav = (Array.isArray(savings) ? savings : []).filter(function(s){ return String(s.date || '').slice(0, 7) === ym; }).reduce(function(a, s){ return a + _n(s.amountSAR); }, 0);
     var cm = monthCommitments(now), avail = availableSAR();
     return { ym: ym, income: inc, expense: exp, savings: sav, commitments: cm.totalSAR, commitmentItems: cm.items, available: avail, afterCommitments: avail - cm.totalSAR };
@@ -27933,7 +27941,7 @@ setTimeout(() => {
       var today = new Date();
       var ym = today.getFullYear()+'-'+String(today.getMonth()+1).padStart(2,'0');
       var spent = {};
-      (txs||[]).forEach(t=>{
+      statTxs().forEach(t=>{
         if (t.type!=='expense' || t.isTransfer) return;
         if ((t.date||'').slice(0,7)!==ym) return;
         spent[t.cat] = (spent[t.cat]||0) + (t.amountSAR||0);
@@ -28000,7 +28008,7 @@ setTimeout(() => {
   // ── آخر الحركات ──
   function recentCard(){
     try{
-      var t = (Array.isArray(txs)?txs:[]).filter(x=>!x.isTransfer);
+      var t = statTxs().filter(x=>!x.isTransfer);
       if (!t.length) return '';
       var sorted = t.slice().sort((a,b)=>(b.date||'').localeCompare(a.date||'')).slice(0,5);
       var html = '<div class="h2-sec-title">🧾 آخر الحركات <span class="see-all" onclick="showTab(\'all\',document.querySelector(\'.tab-btn\'))">كل الحركات ›</span></div>';
@@ -28077,7 +28085,7 @@ setTimeout(() => {
       var b = (typeof budgets!=='undefined' && budgets)?budgets:{};
       var ym = today.getFullYear()+'-'+String(today.getMonth()+1).padStart(2,'0');
       var spent = {};
-      (txs||[]).forEach(function(t){
+      statTxs().forEach(function(t){
         if (t.type!=='expense'||t.isTransfer) return;
         if ((t.date||'').slice(0,7)!==ym) return;
         spent[t.cat]=(spent[t.cat]||0)+(t.amountSAR||0);
@@ -28112,7 +28120,7 @@ setTimeout(() => {
   // ── 🧠 المساعد المالي الذكي — رؤى وتحليلات ──
   function smartAssistantCard(){
     try{
-      var t = Array.isArray(txs)?txs:[];
+      var t = statTxs();
       var now = new Date();
       var ym = now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0');
       var sym = BASE_LABELS[baseCurrency].sym;
@@ -28163,7 +28171,7 @@ setTimeout(() => {
       var exp = Object.keys(curByCat).reduce(function(a,c){return a+curByCat[c];},0);
       if (inc>0){
         var saveRate = Math.round((inc-exp)/inc*100);
-        if (saveRate>=20) insights.push({icon:'🎉', type:'good', text:'ادخارك ممتاز الشهر ده ('+saveRate+'%)! استمر كده'});
+        if (saveRate>=20) insights.push({icon:'🎉', type:'good', text:'ادخارك ممتاز الشهر ده: '+saveRate+'٪ من دخلك. استمر كده'});
         else if (saveRate<0) insights.push({icon:'🚨', type:'warn', text:'مصروفك أكبر من دخلك الشهر ده، خلّي بالك'});
       }
 
@@ -28185,7 +28193,7 @@ setTimeout(() => {
   // ── 🧠 المساعد المالي الذكي (نهاية) ──
   function dashboardCard(){
     try{
-      var t = Array.isArray(txs)?txs:[];
+      var t = statTxs();
       var now = new Date();
       var ym = now.getFullYear()+'-'+String(now.getMonth()+1).padStart(2,'0');
       var prevD = new Date(now.getFullYear(), now.getMonth()-1, 1);
@@ -28292,6 +28300,53 @@ setTimeout(() => {
   }
 
   // ── ودجت دخل/مصروف الشهر الجاري (نهاية) ──
+  function dailyCard(){
+    try{
+      var now = new Date(), f = monthFigures(now), cm = monthCommitments(now);
+      var key = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
+      var isToday = function(x){ return x && x.type === 'expense' && !x.isTransfer && String(x.date || '').slice(0, 10) === key; };
+      var rawToday = txs.filter(function(x){ return isToday(x) && !isCardBillPayment(x); }).reduce(function(a, x){ return a + _n(x.amountSAR); }, 0);
+      var cardToday = cardSpendTxs().filter(isToday).reduce(function(a, x){ return a + _n(x.amountSAR); }, 0);
+      var days = cm.daysLeft + 1, spent = rawToday + cardToday;
+      var base = (f.afterCommitments + rawToday) / days, left = base - spent;
+      var body;
+      if (base <= 0){
+        body = '<div style="font-size:14px;font-weight:600;color:var(--red);line-height:1.8">المتاح بعد التزامات الشهر مش كفاية لباقي الأيام</div>'
+          + '<div style="font-size:12px;color:var(--muted);margin-top:4px">باقي ' + _ar(days) + ' يوم في الشهر</div>';
+      } else {
+        var pct = Math.max(0, Math.min(100, Math.round(spent / base * 100)));
+        var col = left < 0 ? 'var(--red)' : pct >= 80 ? 'var(--warn)' : 'var(--green)';
+        body = '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px"><span style="font-size:13px;color:var(--muted)">' + (left < 0 ? 'عدّيت حد النهاردة بـ' : 'تقدر تصرف النهاردة') + '</span><b class="ms-money" style="font-size:22px;color:' + col + '">' + _heroFmt(Math.abs(left)) + '</b></div>'
+          + '<div style="height:6px;border-radius:6px;background:var(--card2);margin:10px 0 8px;overflow:hidden"><div style="height:100%;width:' + pct + '%;background:' + col + ';border-radius:6px"></div></div>'
+          + '<div style="font-size:12px;color:var(--muted);line-height:1.8">صرفت <span class="ms-money">' + _heroFmt(spent) + '</span> من <span class="ms-money">' + _heroFmt(base) + '</span> · باقي ' + _ar(days) + ' يوم في الشهر</div>';
+      }
+      return '<div class="h2-sec-title">🎯 المتاح لليوم</div><div class="h2-card" style="padding:14px">' + body + '</div>';
+    }catch(e){ return ''; }
+  }
+
+  function cardsCard(){
+    try{
+      var cs = Array.isArray(window.creditCards) ? window.creditCards : [];
+      if (!cs.length || typeof window.calcCard !== 'function' || typeof window.calcPaymentDue !== 'function') return '';
+      var rows = cs.map(function(c){ return { c: c, r: window.calcCard(c), pd: window.calcPaymentDue(c) }; })
+        .sort(function(a, b){ var da = a.r.balance > 0 && a.pd.daysUntilDue != null ? a.pd.daysUntilDue : 9999, db = b.r.balance > 0 && b.pd.daysUntilDue != null ? b.pd.daysUntilDue : 9999; return da - db; });
+      var html = '<div class="h2-sec-title">💳 بطاقاتك</div><div class="h2-card">';
+      rows.forEach(function(x, i){
+        var c = x.c, r = x.r, pd = x.pd, sym = _symOf(c.currency), owed = Math.max(0, r.balance);
+        var used = r.limit > 0 ? Math.round(r.utilization) : null;
+        var ucol = used === null ? 'var(--muted)' : used >= 70 ? 'var(--red)' : used >= 30 ? 'var(--warn)' : 'var(--green)';
+        var chip = owed > 0 && pd.daysUntilDue != null ? dayChip(pd.daysUntilDue) : null;
+        html += '<div onclick="msNowOpen(\'card\',\'' + escAttr(c.id) + '\')" role="button" tabindex="0" style="cursor:pointer;padding:12px 4px;' + (i ? 'border-top:0.5px solid var(--border);' : '') + '">'
+          + '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px"><span style="font-weight:600;font-size:14px">' + _esc(c.name || 'بطاقة') + (c.last4 ? ' <span style="color:var(--muted);font-weight:400;font-size:12px">•••• ' + _esc(c.last4) + '</span>' : '') + '</span>'
+          + '<span class="ms-money" style="font-weight:600;font-size:14px;color:' + (owed > 0 ? 'var(--red)' : 'var(--green)') + '">' + (owed > 0 ? _fmt(owed, 0) + ' ' + sym : 'مفيش مستحق') + '</span></div>'
+          + (used !== null ? '<div style="height:4px;border-radius:4px;background:var(--card2);margin:8px 0 6px;overflow:hidden"><div style="height:100%;width:' + Math.min(100, used) + '%;background:' + ucol + '"></div></div>' : '')
+          + '<div style="display:flex;justify-content:space-between;gap:8px;font-size:12px;color:var(--muted)"><span>' + (used !== null ? 'المتاح <span class="ms-money">' + _fmt(r.available, 0) + ' ' + sym + '</span> · استخدام ' + _ar(used) + '٪' : 'الحد الائتماني مش مسجّل') + '</span>'
+          + (chip && chip.t ? '<span style="color:' + chip.c + ';font-weight:600">' + chip.t + '</span>' : '') + '</div></div>';
+      });
+      return html + '</div>';
+    }catch(e){ return ''; }
+  }
+
   function renderHomeV2(){
     var el = document.getElementById('homeContent');
     if (!el) return;
@@ -28307,6 +28362,8 @@ setTimeout(() => {
     var _widgetMap = {
       dashboard: dashboardCard,
       assistant: smartAssistantCard,
+      daily: dailyCard,
+      cards: cardsCard,
       month: monthCard,
       alerts: alertsCard,
       budget: budgetCard,
@@ -28331,7 +28388,7 @@ setTimeout(() => {
     });
     parts = parts.filter(Boolean);
 
-    el.innerHTML = '<div class="h2-wrap">'+(parts[0]||'')+fourCard()+stripHtml()+parts.slice(1).join('')+'</div>';
+    el.innerHTML = '<div class="h2-wrap">'+(parts[0]||'')+stripHtml()+fourCard()+parts.slice(1).join('')+'</div>';
     try { if (typeof applyBalanceVisibility === 'function') applyBalanceVisibility(); } catch (e) { /* ignore */ }   // v60: hero first, then the strip
   }
 
@@ -28434,6 +28491,8 @@ setTimeout(() => {
   var _widgetLabels = {
     dashboard: '📊 لوحة فلوسك',
     assistant: '🧠 مساعدك المالي',
+    daily: '🎯 المتاح لليوم',
+    cards: '💳 بطاقاتك',
     month: '📅 حركة الشهر',
     alerts: '🔔 التنبيهات',
     budget: '🎯 الميزانية',
@@ -28443,7 +28502,7 @@ setTimeout(() => {
     egypt: '🇪🇬 تحويلات مصر'
   };
   function _getHomeCfg(){
-    var def = { order: ['egypt','assistant','alerts','budget','goal','recent','quick'], off: ['egypt'] };
+    var def = { order: ['egypt','daily','cards','budget','recent','assistant','goal','quick','alerts'], off: ['egypt'] };
     var c;
     try{ c = msStore.getJSON('msarifyi_home_widgets', 'null'); }catch(e){ c=null; }
     if (!c || !Array.isArray(c.order)) return def;
@@ -29818,7 +29877,8 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
 
   // merchant -> a category that exists in the add sheet. A guess only: the person always confirms it.
   const SUG = [
-    [/TALABAT|HUNGERSTATION|MRSOOL|JAHEZ|KEETA|ELMENUS|DELIVEROO|TOYOU|جاهز|طلبات/, 'توصيل'],
+    [/TALABAT|HUNGERSTATION|MRSOOL|JAHEZ|KEETA|ELMENUS|DELIVEROO|TOYOU|جاهز|طلبات|هنقر|هنجر|كيتا|مرسول/, 'توصيل'],
+    [/\bNOON\b|AMAZON|AMZN|TEMU|ALIEXPRESS|JUMIA|SOUQ|نون|امازون|أمازون|تيمو|علي ?اكسبريس/, 'تسوق'],
     [/STARBUCKS|COSTA|CAFE|COFFEE|DUNKIN|TIM HORTONS|ARABICA|كافيه|قهوة/, 'قهوة'],
     [/CARREFOUR|PANDA|DANUBE|OTHAIM|LULU|TAMIMI|SPINNEYS|HYPER|SUPERMARKET|GROCER|SEOUDI|GOURMET|بنده|الدانوب|العثيم|لولو|التميمي/, 'سوبرماركت'],
     [/MCDONALD|\bKFC\b|BURGER|PIZZA|DOMINO|SUSHI|SHAWARMA|ALBAIK|HERFY|KUDU|RESTAURANT|BAKERY|GRILL|مطعم|البيك|هرفي|كودو|شاورما/, 'مطعم'],
@@ -31163,6 +31223,16 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:none;}
 .ms-add .form-lbl{font-size:13px;color:var(--muted);font-weight:400;margin-bottom:6px;}
 .ms-meta{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:14px 0 12px;}
 .ms-wallet{margin-bottom:12px;}
+.ms-hintbox{border-radius:12px;padding:10px 12px;margin:0 0 12px;font-size:12px;line-height:1.8;background:var(--card2);border:0.5px solid var(--border);color:var(--text);}
+.ms-hintbox[data-tone="bad"]{border-color:var(--red);}
+.ms-hintbox[data-tone="warn"]{border-color:var(--warn);}
+.ms-quick{margin:0 0 12px;}
+.ms-q-lbl{font-size:12px;color:var(--muted);margin:0 0 6px;}
+.ms-q-row{display:flex;gap:6px;overflow-x:auto;padding:2px 0 6px;scrollbar-width:none;}
+.ms-q-row::-webkit-scrollbar{display:none;}
+.ms-q-chip{flex:0 0 auto;display:flex;align-items:center;gap:6px;border:0.5px solid var(--border);background:var(--card2);color:var(--text);border-radius:999px;padding:7px 12px;font-family:inherit;font-size:12px;cursor:pointer;}
+.ms-q-chip span{color:var(--accent);font-weight:600;direction:ltr;}
+.ms-q-chip.amt{padding:7px 14px;color:var(--accent);font-weight:600;}
 .ms-add .v23-tx-acc-picker{gap:8px;padding:2px 0 4px;}
 .ms-add .v23-tx-acc-cell{flex-direction:row !important;min-width:0 !important;padding:6px 12px 6px 10px !important;border:0.5px solid var(--border) !important;border-radius:999px !important;background:transparent !important;gap:8px !important;}
 .ms-add .v23-tx-acc-cell.sel{background:rgba(240,180,41,.14) !important;border-color:var(--accent) !important;}
@@ -32422,6 +32492,145 @@ body.ms-modal-open .season-particle,body.ms-modal-open .skeleton,body.ms-modal-o
     render();
     $('integrityModal').classList.add('open');
   };
+})();
+</script>
+<script id="ms-addtx-v1">
+(function () {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const num = v => Number(v) || 0;
+  const PRESETS = [
+    { name: 'Noon', cat: 'تسوق' }, { name: 'Amazon', cat: 'تسوق' }, { name: 'SHEIN', cat: 'ملابس' }, { name: 'Temu', cat: 'تسوق' },
+    { name: 'HungerStation', cat: 'توصيل' }, { name: 'Keeta', cat: 'توصيل' }, { name: 'Jahez', cat: 'توصيل' }, { name: 'Talabat', cat: 'توصيل' }, { name: 'Mrsool', cat: 'توصيل' },
+    { name: 'Uber', cat: 'مواصلات' }, { name: 'Careem', cat: 'مواصلات' }, { name: 'Starbucks', cat: 'قهوة' }
+  ];
+  const SYM = { SAR: 'ر.س', EGP: 'ج.م', USD: '$', EUR: '€' };
+
+  function amountNow() {
+    const raw = $('fAmt') ? $('fAmt').value : '';
+    const n = safeEval(raw);
+    if (n != null && isFinite(n)) return n;
+    const f = parseFloat(normalizeDigits(raw));
+    return isFinite(f) ? f : 0;
+  }
+
+  function setBox(el, html, tone) {
+    el.style.display = html ? 'block' : 'none';
+    el.innerHTML = html || '';
+    el.dataset.tone = tone || '';
+  }
+
+  function cardHint() {
+    const box = $('msCardHint');
+    if (!box) return;
+    const acc = $('fAccount') ? $('fAccount').value : '';
+    const card = txType === 'expense' && String(acc).startsWith('cc_') ? (window.creditCards || []).find(c => 'cc_' + c.id === acc) : null;
+    if (!card || typeof window.calcCard !== 'function') return setBox(box, '');
+    const r = window.calcCard(card), sym = SYM[card.currency] || SYM.SAR;
+    const amt = amountNow(), same = selPayCurVal === (card.currency || 'SAR');
+    const lines = [r.limit > 0 ? `💳 <b>${esc(card.name || 'بطاقة')}</b> · المتاح <b>${fmt(r.available, 0)} ${sym}</b> من ${fmt(r.limit, 0)}` : `💳 <b>${esc(card.name || 'بطاقة')}</b> · الحد الائتماني مش مسجّل`];
+    let tone = '';
+    if (amt > 0 && same && r.limit > 0) {
+      const after = r.available - amt;
+      if (after < 0) { lines.push(`<span style="color:var(--red);font-weight:600">العملية هتعدّي حد البطاقة بـ ${fmt(-after, 0)} ${sym}</span>`); tone = 'bad'; }
+      else lines.push(`المتاح بعد العملية ${fmt(after, 0)} ${sym}`);
+    }
+    const due = window.ccPurchaseDue ? window.ccPurchaseDue(card, $('fDate').value) : null;
+    if (due) lines.push(`هتنزل على كشف ${due.stmtText} وتستحق ${due.dueText}`);
+    setBox(box, lines.join('<br>'), tone);
+  }
+
+  function budgetHint() {
+    const box = $('msBudgetHint');
+    if (!box) return;
+    const cat = selECat, limit = cat && budgets ? num(budgets[cat]) : 0;
+    const ym = ($('fDate').value || '').slice(0, 7);
+    if (txType !== 'expense' || !(limit > 0) || !ym) return setBox(box, '');
+    const spent = statTxs().filter(t => t.type === 'expense' && !t.isTransfer && t.cat === cat && String(t.date || '').slice(0, 7) === ym && t.id !== editingId).reduce((a, t) => a + num(t.amountSAR), 0);
+    const rate = selPayCurVal === 'SAR' ? 1 : parseFloat($('fRate').value) || 0;
+    const amt = amountNow(), add = amt > 0 && rate > 0 ? toSAR(amt, selPayCurVal, rate) : 0;
+    const total = spent + add, pct = Math.round(total / limit * 100);
+    let html, tone = '';
+    if (pct >= 100) { html = `🎯 ميزانية <b>${esc(cat)}</b>: هتبقى ${fmtBase(total, 0)} من ${fmtBase(limit, 0)}، يعني عدّيتها بـ <b style="color:var(--red)">${fmtBase(total - limit, 0)}</b>`; tone = 'bad'; }
+    else if (pct >= 80) { html = `🎯 ميزانية <b>${esc(cat)}</b>: بعد العملية هتوصل ${pct}٪ منها، وباقي ${fmtBase(limit - total, 0)}`; tone = 'warn'; }
+    else html = `🎯 ميزانية <b>${esc(cat)}</b>: صرفت ${fmtBase(spent, 0)} من ${fmtBase(limit, 0)}، وباقي ${fmtBase(limit - total, 0)} بعد العملية`;
+    setBox(box, html, tone);
+  }
+
+  function quickItems() {
+    const since = new Date();
+    since.setDate(since.getDate() - 120);
+    const lim = since.toISOString().slice(0, 10), map = new Map();
+    statTxs().filter(t => t.type === 'expense' && !t.isTransfer && t.name && String(t.date || '') >= lim && !String(t.cat || '').includes('سداد')).forEach(t => {
+      const clean = String(t.name).replace(/^[^\p{L}\p{N}]+/u, '').trim(), k = clean.toLowerCase();
+      if (!k) return;
+      const e = map.get(k) || { name: clean, n: 0, last: '' };
+      e.n++;
+      const stamp = String(t.date || '') + String(t.time || '');
+      if (stamp >= e.last) { e.last = stamp; e.cat = t.cat; e.amount = t.amount; e.currency = t.currency || 'SAR'; e.rate = t.rate; e.account = t.account; }
+      map.set(k, e);
+    });
+    return [...map.values()].filter(e => e.n >= 2).sort((a, b) => b.n - a.n || (a.last < b.last ? 1 : -1)).slice(0, 6);
+  }
+
+  function quickRender() {
+    const box = $('msQuick');
+    if (!box) return;
+    if (txType !== 'expense' || editingId) { box.style.display = 'none'; return; }
+    const items = quickItems();
+    window.__msQuick = items;
+    let h = '';
+    if (items.length) h += '<div class="ms-q-lbl">الأكتر استخدامًا</div><div class="ms-q-row">' + items.map((e, i) => `<button type="button" class="ms-q-chip" onclick="msQuickPick(${i})"><b>${esc(e.name)}</b><span>${fmt(e.amount, 0)}</span></button>`).join('') + '</div>';
+    const have = new Set(items.map(e => e.name.toLowerCase()));
+    const presets = PRESETS.filter(x => !have.has(x.name.toLowerCase()));
+    window.__msPresets = presets;
+    if (presets.length) h += '<div class="ms-q-lbl">متاجر شائعة</div><div class="ms-q-row">' + presets.map((x, i) => `<button type="button" class="ms-q-chip" onclick="msQuickPreset(${i})"><b>${esc(x.name)}</b></button>`).join('') + '</div>';
+    h += '<div class="ms-q-row">' + [10, 20, 50, 100, 200, 500].map(v => `<button type="button" class="ms-q-chip amt" onclick="msQuickAmt(${v})">${v}</button>`).join('') + '</div>';
+    box.innerHTML = h;
+    box.style.display = 'block';
+  }
+
+  function refresh() { cardHint(); budgetHint(); }
+
+  window.msQuickPick = function (i) {
+    const e = (window.__msQuick || [])[i];
+    if (!e) return;
+    const cb = document.querySelector('.pay-cur-btn[data-cur="' + e.currency + '"]');
+    if (cb && e.currency !== selPayCurVal) { selPayCur(cb); if (e.currency !== 'SAR' && e.rate) { $('fRate').value = e.rate; if (typeof updateRatePreview === 'function') updateRatePreview(); } }
+    $('fName').value = e.name;
+    $('fAmt').value = String(e.amount);
+    evalAmt(true);
+    const btn = [...document.querySelectorAll('#expCatGrid .cat-btn')].find(b => b.dataset.cat === e.cat);
+    if (btn) selEC(btn);
+    const known = e.account && (accounts.some(a => a.id === e.account) || (window.creditCards || []).some(c => 'cc_' + c.id === e.account));
+    if (known && typeof window.v23SelectTxAccount === 'function') window.v23SelectTxAccount(e.account);
+    refresh();
+  };
+
+  window.msQuickPreset = function (i) {
+    const x = (window.__msPresets || [])[i];
+    if (!x) return;
+    $('fName').value = x.name;
+    const btn = [...document.querySelectorAll('#expCatGrid .cat-btn')].find(b => b.dataset.cat === x.cat);
+    if (btn) selEC(btn);
+    refresh();
+    $('fAmt').focus();
+  };
+
+  window.msQuickAmt = function (v) {
+    $('fAmt').value = String(v);
+    evalAmt(true);
+    refresh();
+  };
+
+  window.msAddTxRefresh = function () { quickRender(); refresh(); };
+
+  if ($('fAmt')) $('fAmt').addEventListener('input', refresh);
+  if ($('fRate')) $('fRate').addEventListener('input', budgetHint);
+  if ($('fDate')) $('fDate').addEventListener('change', refresh);
+  if ($('fAccount')) $('fAccount').addEventListener('change', cardHint);
+  if ($('expCatGrid')) $('expCatGrid').addEventListener('click', budgetHint);
+  document.querySelectorAll('#modal .type-row .type-btn').forEach(b => b.addEventListener('click', () => setTimeout(window.msAddTxRefresh, 0)));
 })();
 </script>
 </body>
