@@ -6521,16 +6521,16 @@ function _renderTabSummary(listId, items){
   try{
     var host = document.getElementById(listId);
     if (!host) return;
-    var inc=0, exp=0, incCount=0, expCount=0;
+    var inc=0, exp=0, incCount=0, expCount=0, cInc=0, cExp=0, cardExp=0;
     (items||[]).forEach(function(t){
       var v = t.amountSAR||0;
-      if (t.type==='income'||t.type==='savings'){ inc+=v; incCount++; }
-      else if (t.type==='expense'){ exp+=v; expCount++; }
+      if (t.type==='income'||t.type==='savings'){ inc+=v; incCount++; if (!t.fromCard) cInc+=v; }
+      else if (t.type==='expense'){ exp+=v; expCount++; if (t.fromCard) cardExp+=v; else cExp+=v; }
     });
-    var net = inc-exp;
-    var total = inc+exp;
-    var incPct = total>0 ? Math.round(inc/total*100) : 50;
-    var expPct = 100-incPct;
+    var net = cInc-cExp;
+    var spentPct = cInc>0 ? Math.round(cExp/cInc*100) : (cExp>0 ? 100 : 0);
+    var expPct = Math.min(100, spentPct);
+    var incPct = 100-expPct;
     var netColor = net>=0 ? 'var(--green)' : 'var(--red)';
     var id = listId+'_summaryCard';
     var existing = document.getElementById(id);
@@ -6548,7 +6548,8 @@ function _renderTabSummary(listId, items){
         + '<div class="as2-hero-val" style="color:'+mainColor+'">'+((mainVal>=0||isSingle)?'':'')+((!isSingle&&mainVal>=0)?'+':'')+fmtBase(mainVal)+'</div>'
         + (!isSingle ? (
             '<div class="as2-bar"><div class="as2-bar-inc" style="width:'+incPct+'%"></div><div class="as2-bar-exp" style="width:'+expPct+'%"></div></div>'
-          + '<div class="as2-bar-lbl"><span style="color:var(--green)">دخل '+incPct+'%</span><span style="color:var(--red)">مصروف '+expPct+'%</span></div>'
+          + '<div class="as2-bar-lbl"><span style="color:var(--green)">'+(cInc>0 ? (spentPct>100 ? 'عدّيت الدخل' : 'باقي '+incPct+'٪ من الدخل') : 'مفيش دخل في الفترة')+'</span><span style="color:var(--red)">مصروف '+spentPct+'٪ من الدخل</span></div>'
+          + (cardExp>0 ? '<div class="as2-bar-lbl" style="margin-top:6px;color:var(--muted)">💳 '+fmtBase(cardExp)+' من المصروف على البطاقة، مش بتتخصم من الدخل</div>' : '')
           ) : '')
       + '</div>'
     + '</div>';
@@ -6561,17 +6562,17 @@ function _renderAllSummary(items){
   try{
     var host = document.getElementById('allList');
     if (!host) return;
-    var inc=0, exp=0, incCount=0, expCount=0;
+    var inc=0, exp=0, incCount=0, expCount=0, cInc=0, cExp=0, cardExp=0;
     (items||[]).forEach(function(t){
       var v = t.amountSAR||0;
-      if (t.type==='income'||t.type==='savings'){ inc+=v; incCount++; }
-      else if (t.type==='expense'){ exp+=v; expCount++; }
+      if (t.type==='income'||t.type==='savings'){ inc+=v; incCount++; if (!t.fromCard) cInc+=v; }
+      else if (t.type==='expense'){ exp+=v; expCount++; if (t.fromCard) cardExp+=v; else cExp+=v; }
     });
-    var net = inc-exp;
+    var net = cInc-cExp;
     var sym = BASE_LABELS[baseCurrency].sym;
-    var total = inc+exp;
-    var incPct = total>0 ? Math.round(inc/total*100) : 50;
-    var expPct = 100-incPct;
+    var spentPct = cInc>0 ? Math.round(cExp/cInc*100) : (cExp>0 ? 100 : 0);
+    var expPct = Math.min(100, spentPct);
+    var incPct = 100-expPct;
     var netColor = net>=0 ? 'var(--green)' : 'var(--red)';
     var id='allSummaryCard';
     var existing=document.getElementById(id);
@@ -6582,7 +6583,8 @@ function _renderAllSummary(items){
         + '<div class="as2-hero-val" style="color:'+netColor+'">'+(net>=0?'+':'')+fmtBase(net)+'</div>'
         // شريط نسبة دخل/مصروف
         + '<div class="as2-bar"><div class="as2-bar-inc" style="width:'+incPct+'%"></div><div class="as2-bar-exp" style="width:'+expPct+'%"></div></div>'
-        + '<div class="as2-bar-lbl"><span style="color:var(--green)">دخل '+incPct+'%</span><span style="color:var(--red)">مصروف '+expPct+'%</span></div>'
+        + '<div class="as2-bar-lbl"><span style="color:var(--green)">'+(cInc>0 ? (spentPct>100 ? 'عدّيت الدخل' : 'باقي '+incPct+'٪ من الدخل') : 'مفيش دخل في الفترة')+'</span><span style="color:var(--red)">مصروف '+spentPct+'٪ من الدخل</span></div>'
+          + (cardExp>0 ? '<div class="as2-bar-lbl" style="margin-top:6px;color:var(--muted)">💳 '+fmtBase(cardExp)+' من المصروف على البطاقة، مش بتتخصم من الدخل</div>' : '')
       + '</div>'
       // دخل + مصروف
       + '<div class="as2-row">'
@@ -27852,11 +27854,11 @@ setTimeout(() => {
   }
   function monthFigures(now){
     now = now || new Date();
-    var ym = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0'), inc = 0, exp = 0;
-    statTxs().forEach(function(x){ if (!x || x.isTransfer || String(x.date || '').slice(0, 7) !== ym) return; if (x.type === 'income') inc += _n(x.amountSAR); else if (x.type === 'expense') exp += _n(x.amountSAR); });
+    var ym = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0'), inc = 0, exp = 0, cardExp = 0;
+    statTxs().forEach(function(x){ if (!x || x.isTransfer || String(x.date || '').slice(0, 7) !== ym) return; if (x.type === 'income') inc += _n(x.amountSAR); else if (x.type === 'expense') { exp += _n(x.amountSAR); if (x.fromCard) cardExp += _n(x.amountSAR); } });
     var sav = (Array.isArray(savings) ? savings : []).filter(function(s){ return String(s.date || '').slice(0, 7) === ym; }).reduce(function(a, s){ return a + _n(s.amountSAR); }, 0);
     var cm = monthCommitments(now), avail = availableSAR();
-    return { ym: ym, income: inc, expense: exp, savings: sav, commitments: cm.totalSAR, commitmentItems: cm.items, available: avail, afterCommitments: avail - cm.totalSAR };
+    return { ym: ym, income: inc, expense: exp, cardExpense: cardExp, savings: sav, commitments: cm.totalSAR, commitmentItems: cm.items, available: avail, afterCommitments: avail - cm.totalSAR };
   }
   function dayChip(d){
     var tone = window.msDueTone ? window.msDueTone(d) : { c: 'var(--muted)' };
@@ -27886,7 +27888,7 @@ setTimeout(() => {
     function cell(kind, k, v, col, sub){
       return '<div class="ms-cell" role="button" tabindex="0" onclick="homeOpenMonth(\'' + kind + '\')" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();homeOpenMonth(\'' + kind + '\')}"><div class="k">' + k + '</div><div class="v ms-money" style="color:' + col + '">' + _heroFmt(v) + '</div><div class="p">' + (sub || '&nbsp;') + '</div></div>';
     }
-    return '<div class="ms-four" id="msFour">' + cell('income', 'دخل', f.income, 'var(--green)', 'هذا الشهر') + cell('expense', 'مصروف', f.expense, 'var(--red)', pct(f.expense)) + cell('savings', 'ادخار', f.savings, 'var(--cyan, #39c5cf)', pct(f.savings)) + cell('commitments', 'التزامات', f.commitments, 'var(--warn)', pct(f.commitments) || (f.commitments > 0 ? '' : 'مفيش')) + '</div>';
+    return '<div class="ms-four" id="msFour">' + cell('income', 'دخل', f.income, 'var(--green)', 'هذا الشهر') + cell('expense', 'مصروف', f.expense, 'var(--red)', pct(f.expense - f.cardExpense)) + cell('savings', 'ادخار', f.savings, 'var(--cyan, #39c5cf)', pct(f.savings)) + cell('commitments', 'التزامات', f.commitments, 'var(--warn)', pct(f.commitments) || (f.commitments > 0 ? '' : 'مفيش')) + '</div>';
   }
   // دخل / مصروف / ادخار: the transactions page, on the current month, on that type, with no search or category left over
   function openMonth(kind){
