@@ -5662,6 +5662,9 @@ function cardSpendTxs() {
 function statTxs() {
   return txs.filter(t => !isCardBillPayment(t) && !isLinkedInstPayment(t)).concat(cardSpendTxs());
 }
+function listTxs() {
+  return txs.filter(t => !isLinkedInstPayment(t)).concat(cardSpendTxs());
+}
 
 // ── BASE CURRENCY CONVERSION ──
 // All amountSAR values are stored canonically in SAR.
@@ -6521,9 +6524,10 @@ function _renderTabSummary(listId, items){
   try{
     var host = document.getElementById(listId);
     if (!host) return;
-    var inc=0, exp=0, incCount=0, expCount=0, cInc=0, cExp=0, cardExp=0;
+    var inc=0, exp=0, incCount=0, expCount=0, cInc=0, cExp=0, cardExp=0, billPay=0, billCount=0;
     (items||[]).forEach(function(t){
       var v = t.amountSAR||0;
+      if (isCardBillPayment(t)){ billPay+=v; billCount++; return; }
       if (t.type==='income'||t.type==='savings'){ inc+=v; incCount++; if (!t.fromCard) cInc+=v; }
       else if (t.type==='expense'){ exp+=v; expCount++; if (t.fromCard) cardExp+=v; else cExp+=v; }
     });
@@ -6551,6 +6555,7 @@ function _renderTabSummary(listId, items){
           + '<div class="as2-bar-lbl"><span style="color:var(--green)">'+(cInc>0 ? (spentPct>100 ? 'عدّيت الدخل' : 'باقي '+incPct+'٪ من الدخل') : 'مفيش دخل في الفترة')+'</span><span style="color:var(--red)">مصروف '+spentPct+'٪ من الدخل</span></div>'
           + (cardExp>0 ? '<div class="as2-bar-lbl" style="margin-top:6px;color:var(--muted)">💳 '+fmtBase(cardExp)+' من المصروف على البطاقة، مش بتتخصم من الدخل</div>' : '')
           ) : '')
+        + (billCount>0 ? '<div class="as2-bar-lbl" style="margin-top:6px;color:var(--muted)">🧾 سداد بطاقة '+fmtBase(billPay)+' ظاهر في القائمة بس، مش محسوب في المصروف</div>' : '')
       + '</div>'
     + '</div>';
     if (existing) existing.outerHTML = html;
@@ -6562,9 +6567,10 @@ function _renderAllSummary(items){
   try{
     var host = document.getElementById('allList');
     if (!host) return;
-    var inc=0, exp=0, incCount=0, expCount=0, cInc=0, cExp=0, cardExp=0;
+    var inc=0, exp=0, incCount=0, expCount=0, cInc=0, cExp=0, cardExp=0, billPay=0, billCount=0;
     (items||[]).forEach(function(t){
       var v = t.amountSAR||0;
+      if (isCardBillPayment(t)){ billPay+=v; billCount++; return; }
       if (t.type==='income'||t.type==='savings'){ inc+=v; incCount++; if (!t.fromCard) cInc+=v; }
       else if (t.type==='expense'){ exp+=v; expCount++; if (t.fromCard) cardExp+=v; else cExp+=v; }
     });
@@ -6585,6 +6591,7 @@ function _renderAllSummary(items){
         + '<div class="as2-bar"><div class="as2-bar-inc" style="width:'+incPct+'%"></div><div class="as2-bar-exp" style="width:'+expPct+'%"></div></div>'
         + '<div class="as2-bar-lbl"><span style="color:var(--green)">'+(cInc>0 ? (spentPct>100 ? 'عدّيت الدخل' : 'باقي '+incPct+'٪ من الدخل') : 'مفيش دخل في الفترة')+'</span><span style="color:var(--red)">مصروف '+spentPct+'٪ من الدخل</span></div>'
           + (cardExp>0 ? '<div class="as2-bar-lbl" style="margin-top:6px;color:var(--muted)">💳 '+fmtBase(cardExp)+' من المصروف على البطاقة، مش بتتخصم من الدخل</div>' : '')
+          + (billCount>0 ? '<div class="as2-bar-lbl" style="margin-top:6px;color:var(--muted)">🧾 سداد بطاقة '+fmtBase(billPay)+' ظاهر في القائمة بس، مش محسوب في المصروف</div>' : '')
       + '</div>'
       // دخل + مصروف
       + '<div class="as2-row">'
@@ -6606,17 +6613,17 @@ function renderAll() {
   // (each with its own filter + sort + DOM build) was wasted work on every change.
   const tab = (typeof curTab !== 'undefined') ? curTab : 'all';
   if (tab === 'all') {
-    const allItems = [...applyFilters(statTxs()), ...applyFilters(savings).map(s=>({...s,type:'savings'}))];
+    const allItems = [...applyFilters(listTxs()), ...applyFilters(savings).map(s=>({...s,type:'savings'}))];
     allItems.sort((a,b)=>((b.date||'')+(b.time||'')).localeCompare((a.date||'')+(a.time||'')));
     // ملخّص الفترة المعروضة (دخل/مصروف/صافي) فوق القائمة
     _renderAllSummary(allItems);
     renderList('allList', allItems);
   } else if (tab === 'income') {
-    var _incItems = applyFilters(statTxs().filter(t=>t.type==='income'));
+    var _incItems = applyFilters(listTxs().filter(t=>t.type==='income'));
     renderList('incList', _incItems);
     _renderTabSummary('incList', _incItems);
   } else if (tab === 'expense') {
-    var _expItems = applyFilters(statTxs().filter(t=>t.type==='expense'));
+    var _expItems = applyFilters(listTxs().filter(t=>t.type==='expense'));
     renderList('expList', _expItems);
     _renderTabSummary('expList', _expItems);
   } else if (tab === 'savings') {
@@ -6625,7 +6632,7 @@ function renderAll() {
   }
 
   updateSummary();
-  buildFilterChips([...statTxs(),...savings]);
+  buildFilterChips([...listTxs(),...savings]);
   renderHome();
   // Re-apply hide state (#fix) — summary cards just got rebuilt
   if (typeof applyBalanceVisibility === 'function') applyBalanceVisibility();
@@ -22319,6 +22326,19 @@ setTimeout(() => {
       opt.textContent = 'حساب افتراضي';
       accSel.appendChild(opt);
     }
+    if (typeof txs !== 'undefined' && accSel.options.length > 1) {
+      const optVals = Array.from(accSel.options).map(o => o.value);
+      const prev = txs.find(t => t.ccPaymentId && t.cardId === cardId && optVals.includes(t.account));
+      if (prev) accSel.value = prev.account;
+      else {
+        let best = null, bestBal = -Infinity;
+        optVals.forEach(v => {
+          const b = txs.reduce((sum, t) => t.account !== v ? sum : sum + (t.type === 'income' ? (t.amountSAR || 0) : t.type === 'expense' ? -(t.amountSAR || 0) : 0), 0);
+          if (b > bestBal) { bestBal = b; best = v; }
+        });
+        if (best) accSel.value = best;
+      }
+    }
 
     // Compute summary for current statement
     const curKey = currentPeriodKey(card);
@@ -27930,7 +27950,8 @@ setTimeout(() => {
     var nw = (T && isFinite(T.netWorth)) ? '<div class="ms-nw">صافي الثروة <span class="ms-money">' + _heroFmt(T.netWorth) + '</span></div>' : '';
     return '<div class="h2-hero ms-hero2" id="msHero2"><div class="h2-hero-lbl"><span>إجمالي المتاح الآن</span><span class="ms-hero-tools"><span id="msHeroEye"><button id="msHeroEyeBtn" class="hide-balance-btn" onclick="toggleBalanceVisibility()" aria-label="إخفاء/إظهار المبالغ"><span class="hb-icon"><svg class="ic" aria-hidden="true"><use href="#ti-eye"/></svg></span></button></span><button type="button" class="ms-curchip" onclick="msCycleHeroCur()" aria-label="تغيير عملة العرض">' + _symOf(c) + window.msIcon('chevron-left') + '</button></span></div>'
       + '<div class="h2-hero-val ms-money" style="color:' + (f.available < 0 ? 'var(--red)' : 'var(--text)') + '">' + _heroFmt(f.available) + '</div>'
-      + '<div class="h2-hero-sub">' + after + '</div>' + nw + '</div>';
+      + monthChangeHtml()
+      + '<div class="h2-hero-sub">' + after + '</div>' + accountChips() + nw + '</div>';
   }
 
   // ── بطاقة الميزانيات ──
@@ -28349,6 +28370,144 @@ setTimeout(() => {
     }catch(e){ return ''; }
   }
 
+  var _WD = ['الأحد', 'الاثنين', 'الثلاثاء', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت'];
+  var _WD_SHORT = ['أحد', 'اثنين', 'ثلاثاء', 'أربعاء', 'خميس', 'جمعة', 'سبت'];
+  function _dkey(d){ return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+
+  function monthChangeHtml(){
+    try{
+      var n = new Date(), first = _dkey(new Date(n.getFullYear(), n.getMonth(), 1)), prev = 0, has = false;
+      (Array.isArray(txs) ? txs : []).forEach(function(x){
+        if (!x || x.isTransfer || String(x.date || '') >= first) return;
+        has = true;
+        if (x.type === 'income') prev += _n(x.amountSAR); else if (x.type === 'expense') prev -= _n(x.amountSAR);
+      });
+      if (!has) return '';
+      var diff = availableSAR() - prev;
+      if (Math.abs(diff) < 1) return '';
+      var up = diff > 0, col = up ? 'var(--green)' : 'var(--red)';
+      var pct = prev > 0 ? ' · ' + _ar(Math.round(Math.abs(diff) / prev * 100)) + '٪' : '';
+      return '<div style="font-size:12px;margin-top:6px;color:var(--muted)"><b class="ms-money" style="color:' + col + ';direction:ltr;display:inline-block">' + (up ? '▲ +' : '▼ -') + _heroFmt(Math.abs(diff)) + '</b>' + pct + ' عن آخر الشهر اللي فات</div>';
+    }catch(e){ return ''; }
+  }
+
+  function accountChips(){
+    try{
+      var used = {};
+      (Array.isArray(txs) ? txs : []).forEach(function(x){ if (x && x.account) used[x.account] = 1; });
+      var rows = (Array.isArray(accounts) ? accounts : []).filter(function(a){ return a && !a.archived && used[a.id]; })
+        .map(function(a){ return { a: a, bal: accountBalanceSAR(a.id) }; })
+        .sort(function(p, q){ return q.bal - p.bal; });
+      if (!rows.length) return '';
+      var shown = rows.slice(0, 4), more = rows.length - shown.length;
+      return '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:12px">'
+        + shown.map(function(r){ return '<div style="flex:1 1 calc(50% - 6px);min-width:120px;background:var(--card2);border:0.5px solid var(--border);border-radius:10px;padding:7px 10px;display:flex;justify-content:space-between;align-items:center;gap:6px"><span style="font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">' + (r.a.emoji ? _esc(r.a.emoji) + ' ' : '') + _esc(r.a.name) + '</span><b class="ms-money" style="font-size:12px;direction:ltr;white-space:nowrap;color:' + (r.bal < 0 ? 'var(--red)' : 'var(--text)') + '">' + _heroFmt(r.bal) + '</b></div>'; }).join('')
+        + (more > 0 ? '<div style="flex:1 1 100%;font-size:11px;color:var(--muted);text-align:center">+' + _ar(more) + ' حساب كمان</div>' : '')
+        + '</div>';
+    }catch(e){ return ''; }
+  }
+
+  function spendByDay(){
+    var m = {};
+    statTxs().forEach(function(x){
+      if (!x || x.type !== 'expense' || x.isTransfer) return;
+      var k = String(x.date || '').slice(0, 10);
+      m[k] = (m[k] || 0) + _n(x.amountSAR);
+    });
+    return m;
+  }
+
+  function forecastCard(){
+    try{
+      var now = new Date(), day = now.getDate(), dim = new Date(now.getFullYear(), now.getMonth() + 1, 0).getDate(), left = dim - day;
+      var head = '<div class="h2-sec-title">📈 توقع نهاية الشهر</div>';
+      if (day < 4) return head + '<div class="h2-card" style="padding:14px;font-size:13px;color:var(--muted);line-height:1.8">لسه بدري على التوقع. بيظهر من يوم ٤ في الشهر، لما يبقى فيه حركات تكفي.</div>';
+      var f = monthFigures(now), ym = f.ym;
+      var ld = new Date(now.getFullYear(), now.getMonth() - 1, 1), lym = ld.getFullYear() + '-' + String(ld.getMonth() + 1).padStart(2, '0');
+      var varSpent = 0, lastSame = 0;
+      statTxs().forEach(function(x){
+        if (!x || x.type !== 'expense' || x.isTransfer) return;
+        var d = String(x.date || ''), v = _n(x.amountSAR), m = d.slice(0, 7);
+        if (m === ym) { if (!x.instId) varSpent += v; }
+        else if (m === lym && Number(d.slice(8, 10)) <= day) lastSame += v;
+      });
+      var avg = varSpent / day, rest = avg * left, endAvail = f.afterCommitments - rest, projExp = f.expense + rest;
+      var col = endAvail < 0 ? 'var(--red)' : 'var(--green)';
+      function cell(l, v){ return '<div style="flex:1;background:var(--card2);border-radius:10px;padding:9px 10px;text-align:center"><div style="font-size:11px;color:var(--muted)">' + l + '</div><div class="ms-money" style="font-size:14px;font-weight:600;margin-top:3px">' + _heroFmt(v) + '</div></div>'; }
+      var html = '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px"><span style="font-size:13px;color:var(--muted)">' + (endAvail < 0 ? 'ناقصك آخر الشهر' : 'المتوقع يفضل لك آخر الشهر') + '</span><b class="ms-money" style="font-size:22px;color:' + col + '">' + _heroFmt(Math.abs(endAvail)) + '</b></div>'
+        + '<div style="font-size:12px;color:var(--muted);margin-top:6px;line-height:1.8">على معدل صرف <span class="ms-money">' + _heroFmt(avg) + '</span> في اليوم، ومن غير أي دخل جديد</div>';
+      if (endAvail < 0){
+        var cover = f.afterCommitments > 0 && avg > 0 ? Math.floor(f.afterCommitments / avg) : 0;
+        html += '<div style="margin-top:10px;padding:9px 12px;border-radius:10px;background:var(--red-dim);color:var(--red);font-size:12px;line-height:1.7">' + (cover > 0 ? 'الفلوس هتكفي لحد يوم ' + _ar(Math.min(dim, day + cover)) + ' تقريبًا' : 'المتاح بعد التزامات الشهر خلص بالفعل') + '</div>';
+      }
+      html += '<div style="display:flex;gap:8px;margin-top:12px">' + cell('مصروف الشهر المتوقع', projExp) + cell('التزامات لسه جاية', f.commitments) + '</div>';
+      if (lastSame > 0){
+        var dp = Math.round((f.expense - lastSame) / lastSame * 100);
+        html += '<div style="font-size:12px;margin-top:10px;color:' + (dp > 5 ? 'var(--red)' : dp < -5 ? 'var(--green)' : 'var(--muted)') + '">' + (dp > 5 ? 'صرفك أعلى بـ ' + _ar(dp) + '٪ من نفس الفترة الشهر اللي فات' : dp < -5 ? 'صرفك أقل بـ ' + _ar(-dp) + '٪ من نفس الفترة الشهر اللي فات' : 'صرفك قريب من نفس الفترة الشهر اللي فات') + '</div>';
+      }
+      return head + '<div class="h2-card" style="padding:14px">' + html + '</div>';
+    }catch(e){ return ''; }
+  }
+
+  function week7Card(){
+    try{
+      var now = new Date(), by = spendByDay(), days = [], i;
+      for (i = 13; i >= 0; i--){ var d = new Date(now.getFullYear(), now.getMonth(), now.getDate() - i); days.push({ d: d, v: by[_dkey(d)] || 0 }); }
+      var prev = days.slice(0, 7), cur = days.slice(7);
+      function sum(a){ return a.reduce(function(s, x){ return s + x.v; }, 0); }
+      var tot = sum(cur), ptot = sum(prev);
+      if (!tot && !ptot) return '';
+      var head = '<div class="h2-sec-title">📊 مصروف آخر ٧ أيام <span class="see-all" onclick="homeOpenMonth(\'expense\')">الحركات ›</span></div>';
+      var max = Math.max.apply(null, cur.map(function(x){ return x.v; }).concat([1]));
+      var top = cur.reduce(function(a, x){ return x.v > a.v ? x : a; }, cur[0]);
+      var bars = cur.map(function(x, k){
+        var h = x.v > 0 ? Math.max(6, Math.round(x.v / max * 64)) : 3, isTop = x.v > 0 && x === top, isToday = k === 6;
+        return '<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:5px"><div style="width:70%;max-width:26px;height:' + h + 'px;border-radius:6px;background:' + (isTop ? 'var(--red)' : 'var(--accent)') + ';opacity:' + (x.v > 0 ? (isToday || isTop ? 1 : 0.55) : 0.25) + '"></div><div style="font-size:10px;color:' + (isToday ? 'var(--text)' : 'var(--muted)') + ';font-weight:' + (isToday ? 600 : 400) + '">' + (isToday ? 'اليوم' : _WD_SHORT[x.d.getDay()]) + '</div></div>';
+      }).join('');
+      var cmp = '';
+      if (ptot > 0){
+        var dp = Math.round((tot - ptot) / ptot * 100);
+        cmp = '<div style="font-size:12px;margin-top:4px;color:' + (dp > 5 ? 'var(--red)' : dp < -5 ? 'var(--green)' : 'var(--muted)') + '">' + (dp > 5 ? 'أعلى بـ ' + _ar(dp) + '٪ من الأسبوع اللي قبله' : dp < -5 ? 'أقل بـ ' + _ar(-dp) + '٪ من الأسبوع اللي قبله' : 'قريب من الأسبوع اللي قبله') + '</div>';
+      }
+      var topLine = top.v > 0 ? '<div style="font-size:12px;color:var(--muted);margin-top:10px">أغلى يوم: ' + _WD[top.d.getDay()] + ' · <span class="ms-money">' + _heroFmt(top.v) + '</span></div>' : '';
+      return head + '<div class="h2-card" style="padding:14px"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px"><span style="font-size:13px;color:var(--muted)">صرفت في ٧ أيام</span><b class="ms-money" style="font-size:20px">' + _heroFmt(tot) + '</b></div>' + cmp
+        + '<div style="display:flex;align-items:flex-end;gap:4px;height:92px;margin-top:12px">' + bars + '</div>' + topLine + '</div>';
+    }catch(e){ return ''; }
+  }
+
+  function nextWeekCard(){
+    try{
+      var now = new Date(), t0 = _day0(now);
+      var items = upcoming(now).filter(function(x){ return !x.note && x.days <= 7; });
+      var head = '<div class="h2-sec-title">🗓️ الأسبوع الجاي <span class="see-all" onclick="homeOpenCommitments()">الكل ›</span></div>';
+      if (!items.length) return head + '<div class="h2-card" style="padding:14px;font-size:13px;color:var(--muted);line-height:1.8">مفيش أقساط ولا استحقاقات خلال ٧ أيام</div>';
+      var total = items.filter(function(x){ return !x.optional; }).reduce(function(s, x){ return s + _toSar(x.amount, x.cur); }, 0);
+      var after = availableSAR() - total, groups = [], last = null;
+      items.forEach(function(x){
+        var key = x.days < 0 ? 'late' : String(x.days);
+        if (!last || last.key !== key){ last = { key: key, days: x.days, rows: [] }; groups.push(last); }
+        last.rows.push(x);
+      });
+      function label(g){
+        if (g.days < 0) return 'متأخر';
+        if (g.days === 0) return 'النهاردة';
+        if (g.days === 1) return 'بكرة';
+        var d = new Date(t0.getFullYear(), t0.getMonth(), t0.getDate() + g.days);
+        return _WD[d.getDay()] + ' ' + _ar(d.getDate());
+      }
+      function row(x){
+        return '<div onclick="msNowOpen(\'' + escAttr(x.k) + '\',\'' + escAttr(x.id) + '\')" role="button" tabindex="0" style="display:flex;align-items:center;gap:10px;padding:8px 0;cursor:pointer"><span style="font-size:18px;flex-shrink:0">' + x.icon + '</span><div style="flex:1;min-width:0"><div style="font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(x.title) + '</div><div style="font-size:11px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + esc(x.optional ? 'اختياري · ' + x.sub : x.sub) + '</div></div>'
+          + (x.amount == null ? '' : '<div class="ms-money" style="font-size:13px;font-weight:600;direction:ltr;flex-shrink:0">' + _fmt(x.amount, 0) + ' <span style="font-size:11px">' + esc(_symOf(x.cur)) + '</span></div>') + '</div>';
+      }
+      var body = groups.map(function(g, gi){
+        var col = g.days < 0 ? 'var(--red)' : g.days <= 1 ? 'var(--warn)' : 'var(--muted)';
+        return '<div style="font-size:11px;font-weight:600;color:' + col + ';margin:' + (gi ? '10px' : '12px') + ' 0 2px;padding-top:' + (gi ? '8px' : '0') + ';' + (gi ? 'border-top:0.5px solid var(--border);' : '') + '">' + label(g) + '</div>' + g.rows.map(row).join('');
+      }).join('');
+      return head + '<div class="h2-card" style="padding:14px"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:10px"><span style="font-size:13px;color:var(--muted)">هتدفع خلال ٧ أيام</span><b class="ms-money" style="font-size:20px">' + _heroFmt(total) + '</b></div>'
+        + '<div style="font-size:12px;margin-top:4px;color:' + (after < 0 ? 'var(--red)' : 'var(--muted)') + '">المتاح بعدها: <span class="ms-money">' + _heroFmt(after) + '</span></div>' + body + '</div>';
+    }catch(e){ return ''; }
+  }
+
   function renderHomeV2(){
     var el = document.getElementById('homeContent');
     if (!el) return;
@@ -28366,6 +28525,9 @@ setTimeout(() => {
       assistant: smartAssistantCard,
       daily: dailyCard,
       cards: cardsCard,
+      forecast: forecastCard,
+      week7: week7Card,
+      nextweek: nextWeekCard,
       month: monthCard,
       alerts: alertsCard,
       budget: budgetCard,
@@ -28495,6 +28657,9 @@ setTimeout(() => {
     assistant: '🧠 مساعدك المالي',
     daily: '🎯 المتاح لليوم',
     cards: '💳 بطاقاتك',
+    forecast: '📈 توقع نهاية الشهر',
+    week7: '📊 مصروف آخر ٧ أيام',
+    nextweek: '🗓️ الأسبوع الجاي',
     month: '📅 حركة الشهر',
     alerts: '🔔 التنبيهات',
     budget: '🎯 الميزانية',
@@ -28504,13 +28669,18 @@ setTimeout(() => {
     egypt: '🇪🇬 تحويلات مصر'
   };
   function _getHomeCfg(){
-    var def = { order: ['egypt','daily','cards','budget','recent','assistant','goal','quick','alerts'], off: ['egypt'] };
+    var def = { order: ['egypt','daily','nextweek','forecast','week7','cards','budget','recent','assistant','goal','quick','alerts'], off: ['egypt'] };
     var c;
     try{ c = msStore.getJSON('msarifyi_home_widgets', 'null'); }catch(e){ c=null; }
     if (!c || !Array.isArray(c.order)) return def;
     c.order = c.order.filter(function(k){ return k!=='dashboard' && k!=='month' && k!=='commitments'; });   // v70: saved layouts lose them too
     if (!Array.isArray(c.off)) c.off = [];
     if (c.order.indexOf('egypt')===-1){ c.order.unshift('egypt'); if (c.off.indexOf('egypt')===-1) c.off.push('egypt'); }   // new widget: first, and off until the person turns it on
+    ['week7','forecast','nextweek'].forEach(function(k){
+      if (c.order.indexOf(k)!==-1) return;
+      var at = c.order.indexOf('daily');
+      c.order.splice(at===-1 ? 0 : at+1, 0, k);
+    });
     def.order.forEach(function(k){ if (c.order.indexOf(k)===-1) c.order.push(k); });
     return c;
   }
