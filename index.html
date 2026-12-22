@@ -29878,30 +29878,59 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
   }
   function pad2(n) { return String(n).padStart(2, '0'); }
 
+  const TABBY_BUY_RE = new RegExp('تم\\s+تأكيد\\s+عملية\\s+الشراء\\s+بقيمة\\s*(' + CCY_RE + ')?\\s*' + NUM_RE + '\\s*(' + CCY_RE + ')?\\s+من\\s+(.+?)(?=\\.?\\s+تتبع|\\.(?:\\s|$)|\\n|$)');
+  const BNPL_LINE_RE = /^(?:تأكيد\s+دفعة|المتجر\s*:|Store\s*:|Merchant\s*:|الطلب\s*:|قيمة\s+الطلب|Order|التاريخ\s*:|Date\s*:|تم\s+تأكيد\s+عملية\s+الشراء|تتبع\s+مدفوعاتك|https?:\/\/\S*(?:tabby|tamara))/i;
+  const provOf = s => /tamara|تمارا/i.test(s) ? 'tamara' : /tabby|تابي/i.test(s) ? 'tabby' : '';
   function parseBnplSms(s0, now) {
-    const store = s0.match(/(?:المتجر|Store|Merchant)\s*:\s*(.+)/i);
-    const amt = s0.match(new RegExp('(?:الطلب|قيمة\\s+الطلب|المبلغ|Order(?:\\s+amount)?|Amount|Total)\\s*:\\s*(' + CCY_RE + ')?\\s*' + NUM_RE + '\\s*(' + CCY_RE + ')?', 'i'));
+    const tabby = /tabby|تابي/i.test(s0) && s0.match(TABBY_BUY_RE);
+    const store = tabby ? null : s0.match(/(?:المتجر|Store|Merchant)\s*:\s*(.+)/i);
+    const amt = tabby ? null : s0.match(new RegExp('(?:الطلب|قيمة\\s+الطلب|المبلغ|Order(?:\\s+amount)?|Amount|Total)\\s*:\\s*(' + CCY_RE + ')?\\s*' + NUM_RE + '\\s*(' + CCY_RE + ')?', 'i'));
     const split = s0.match(/(?:مقسمة|مقسّمة|مقسم)\s+(?:إلى|الى|على)\s*(\d+)|split\s+(?:in|into)\s*(\d+)|pay\s+in\s*(\d+)/i);
-    const brand = /tamara|تمارا/i.test(s0) ? 'tamara' : /tabby|تابي/i.test(s0) ? 'tabby' : '';
-    if (!store || !amt || !(split || brand)) return null;
-    const amount = num(amt[2]);
+    if (!tabby && !(store && amt && (split || provOf(s0)))) return null;
+    const amount = num(tabby ? tabby[2] : amt[2]);
     if (!(amount > 0)) return null;
-    let date = null, dateGuess = false;
+    let msgDate = null;
     const dm = s0.match(/(?:التاريخ|Date)\s*:\s*(\d{1,4})[\/.-](\d{1,2})[\/.-](\d{1,4})/i);
     if (dm) {
       const g = slashDate(+dm[1], +dm[2], +dm[3], dm[1].length, dm[3].length, now);
-      if (g) date = g.y + '-' + pad2(g.mo) + '-' + pad2(g.d);
+      if (g) msgDate = g.y + '-' + pad2(g.mo) + '-' + pad2(g.d);
     }
-    if (!date) { date = now.getFullYear() + '-' + pad2(now.getMonth() + 1) + '-' + pad2(now.getDate()); dateGuess = true; }
-    const merchant = store[1].replace(/\s+/g, ' ').trim();
-    const ccy = ccyOf(amt[1] || amt[3] || 'SAR');
+    const today = instIso(now);
+    let date = today;
+    if (msgDate) {
+      const before = instAddMonths(msgDate, -1);
+      date = msgDate <= today ? msgDate : before < today ? before : today;
+    }
+    const merchant = (tabby ? tabby[4] : store[1]).replace(/\s+/g, ' ').trim();
+    const ccy = ccyOf((tabby ? tabby[1] || tabby[3] : amt[1] || amt[3]) || 'SAR');
     const parts = split ? +(split[1] || split[2] || split[3]) : 0;
+    const link = s0.match(/https?:\/\/\S+/);
     return {
       ok: true, kind: 'installment', dir: 'out', cardType: 'other', ccy, amount, last4: null, toLast4: null, merchant, party: '',
-      date, time: pad2(now.getHours()) + ':' + pad2(now.getMinutes()), dateGuess, timeGuess: true, avail: null, fxRemaining: null,
-      provider: brand || 'tabby', parts: parts >= 2 && parts <= 24 ? parts : 0,
-      key: ['INST', ccy, amount, date, merchant.toUpperCase().replace(/[^A-Z0-9]/g, '')].join('|')
+      date, msgDate, time: pad2(now.getHours()) + ':' + pad2(now.getMinutes()), dateGuess: !msgDate, timeGuess: true, avail: null, fxRemaining: null,
+      provider: provOf(s0) || (/تأكيد\s+دفعة\s+مقسمة/.test(s0) ? 'tamara' : ''), parts: parts >= 2 && parts <= 24 ? parts : 0, pay: null,
+      key: ['INST', ccy, amount, msgDate || (link ? link[0] : today), merchant.toUpperCase().replace(/[^A-Z0-9]/g, '')].join('|')
     };
+  }
+
+  function partsFrom(total, first) {
+    const n = Math.round(total / first);
+    return n >= 2 && n <= 12 && Math.abs(total / n - first) <= 0.02 ? n : 0;
+  }
+  function parseBnplPair(raw, now) {
+    const lines = norm(raw).split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+    const head = lines.filter(x => BNPL_LINE_RE.test(x)), rest = lines.filter(x => !BNPL_LINE_RE.test(x));
+    if (!head.length || !rest.length) return null;
+    if (head.filter(x => /^(?:تأكيد\s+دفعة|تم\s+تأكيد\s+عملية\s+الشراء)/.test(x)).length > 1) return { ok: false, reason: 'manybnpl' };
+    const buy = parseBnplSms(head.join('\n'), now);
+    if (!buy) return null;
+    const pay = parseBankSms(rest.join('\n'), now);
+    if (!pay.ok || !pay.bnpl || pay.ccy !== buy.ccy || (buy.provider && pay.bnpl !== buy.provider)) return null;
+    buy.provider = pay.bnpl;
+    buy.parts = buy.parts || partsFrom(buy.amount, pay.amount);
+    buy.date = pay.date; buy.time = pay.time; buy.dateGuess = pay.dateGuess; buy.last4 = pay.last4; buy.cardType = pay.cardType;
+    buy.pay = pay;
+    return buy;
   }
 
   function parseBankSms(raw, now) {
@@ -29909,7 +29938,7 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
     const lines = s0.split(/\r?\n| \/ /).map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
     let t = s0.replace(/\s+/g, ' ').trim();
     if (!t) return { ok: false };
-    const bnpl = parseBnplSms(s0, now);
+    const bnpl = parseBnplPair(s0, now) || parseBnplSms(s0, now);
     if (bnpl) return bnpl;
 
     // time, then date (both cut out of `work`, so they never leak into the merchant)
@@ -29983,8 +30012,9 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
       if (tr) party = clean(tr[1].replace(/المتاح.*$/, ''));
       merchant = party;
     } else {
-      const pl = afterAmt.match(/^لـ?\s*(.+)$/);
+      const pl = afterAmt.match(/^لـ?\s*(.+)$/), to = lines.find(x => /^لـ\s*[^\d\s]/.test(x));
       if (pl) merchant = pl[1];
+      else if (to) merchant = to.replace(/^لـ\s*/, '');
       else {
         // English marketplace style: "Purchase through Marketplace / Recharge for stc Sawa Voice / Amount: 115 SAR / 2026-10-07 07:25"
         const cand = lines.filter(x => !/^(purchase|amount|بطاقة)/i.test(x) && !/\d{1,2}:\d{2}/.test(x) && !/^\W*$/.test(x));
@@ -29997,6 +30027,7 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
     return {
       ok: true, kind, dir, cardType, ccy, amount, last4, toLast4, merchant, party, date, time, dateGuess, timeGuess,
       avail: bm ? num(bm[1]) : null, fxRemaining: fx ? num(fx[1]) : null,
+      bnpl: dir === 'out' && /^(tabby|tamara|تابي|تمارا)/i.test(merchant) ? provOf(merchant) : '',
       key: [ccy, amount, date, time, merchant.toUpperCase().replace(/[^A-Z0-9]/g, '') + (toLast4 || '')].join('|')
     };
   }
@@ -30143,6 +30174,11 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
       setOff(!live.length || ready !== live.length); return;
     }
     if (!C || !C.p) return;
+    if (C.p.kind === 'bnplpay') {
+      const dup = isDup(C.p.key);
+      b.textContent = dup ? 'متسجلة قبل كده' : C.match.row ? 'تمام، متحسبهاش تاني' : 'تسجيل الدفعة';
+      setOff(dup); return;
+    }
     if (C.p.kind === 'installment') {
       const needCatI = !C.catOk, sugI = needCatI ? C.sug : null;
       b.textContent = !C.months ? 'اختار عدد الشهور عشان تحفظ' : sugI ? 'تأكيد ' + sugI.cat + ' وحفظ القسط' : needCatI ? 'اختار الفئة عشان تحفظ' : 'حفظ القسط';
@@ -30203,6 +30239,83 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
       '<div class="ms-sc-meta">' + chips.map(c => '<span class="ms-sms-tag' + (c.warn ? ' warn' : '') + '">' + esc(c.t) + '</span>').join('') + '</div>' +
       '<div class="ms-sc-links"><button type="button" onclick="msSmsBox(!document.getElementById(\'msSmsBox\').offsetParent)">عرض الرسالة</button><button type="button" id="msSmsEditLnk" onclick="msSmsEdit()">تعديل التفاصيل</button><button type="button" onclick="msSmsClear()">مسح</button></div>';
   }
+  const daysApart = (x, y) => Math.abs(new Date(x + 'T00:00:00') - new Date(y + 'T00:00:00')) / 86400000;
+  const ledger = () => TXS().map(t => ({ t, account: t.account, card: null }))
+    .concat(...(window.creditCards || []).map(c => (c.transactions || []).map(t => ({ t, account: 'cc_' + c.id, card: c }))));
+  const saveRow = row => { if (row.card) window.saveCreditCards(); else saveData(); };
+  function bnplMatch(p) {
+    const same = installments.filter(i => i.provider === p.bnpl && (i.currency || 'SAR') === p.ccy && Math.abs(i.monthlyPayment - p.amount) <= 0.02);
+    const row = ledger().find(r => !r.t.smsKey && same.some(i => i.id === r.t.instId) && daysApart(r.t.date, p.date) <= 3);
+    if (row) return { row, list: same.filter(i => i.id === row.t.instId) };
+    const open = same.filter(i => i.paidMonths < i.totalMonths)
+      .sort((x, y) => String(x.nextDue || '9999').localeCompare(String(y.nextDue || '9999')));
+    return open.length ? { row: null, list: open } : null;
+  }
+  function earlierPayment(p, months) {
+    return ledger().find(r => {
+      const t = r.t;
+      if (t.instId || !t.smsKey || !/tabby|tamara|تابي|تمارا/i.test(t.name || '') || (p.provider && provOf(t.name) !== p.provider)) return false;
+      if ((t.origCurrency || t.currency || 'SAR') !== p.ccy || daysApart(t.date, p.date) > 3) return false;
+      const amount = t.origAmount || t.amount;
+      return months ? Math.abs(p.amount / months - amount) <= 0.02 : partsFrom(p.amount, amount) > 0;
+    }) || null;
+  }
+  function payWallet(p) {
+    const found = resolveTarget(p, p.last4);
+    return found ? found.id : ((ACC()[0] || {}).id || '');
+  }
+  function addPaymentTx(inst, p, n, account) {
+    const rate = p.ccy === 'SAR' ? 1 : (p.ccy === 'EGP' ? rates.EGP : rates[p.ccy]);
+    const tx = {
+      id: 'tx_inst_' + Date.now(), type: 'expense', name: `💳 ${inst.name} (قسط ${n}/${inst.totalMonths})`,
+      amount: r2(inst.monthlyPayment), currency: p.ccy, rate, amountSAR: curToSAR(inst.monthlyPayment, p.ccy), cat: inst.cat,
+      date: p.date, time: p.time, note: 'قسط شهري', account, recurring: false, instId: inst.id, smsKey: p.pay ? p.pay.key : p.kind === 'bnplpay' ? p.key : undefined
+    };
+    const card = account.startsWith('cc_') ? findCard(account.slice(3)) : null;
+    if (card) { card.transactions = (card.transactions || []).concat(window.msSmsCardTx(card, tx)); window.saveCreditCards(); }
+    else { txs.unshift(tx); saveData(); }
+    inst.payments.push({ n, date: p.date, amount: inst.monthlyPayment, currency: p.ccy, accountId: account, kind: 'manual' });
+  }
+  function bnplCard() {
+    const p = C.p, m = C.match, inst = m.list[C.pick];
+    const chips = m.list.length > 1 ? '<div class="ms-sb-lbl" style="margin-top:12px">تبع أنهي طلب؟</div><div class="ms-sb-chips" style="padding-bottom:0">' +
+      m.list.map((i, k) => '<button type="button" class="ms-sb-chip' + (C.pick === k ? ' on' : '') + '" onclick="msSmsPick(' + k + ')">' + esc(i.name) + '</button>').join('') + '</div>' : '';
+    $('msSmsCard').innerHTML =
+      '<div class="ms-sc-top"><div class="ms-sc-ico">📆</div><div class="ms-sc-mid"><div class="ms-sc-mer" dir="auto">' + esc(inst.name) + '</div><div class="ms-sc-sub">' +
+      (m.row || isDup(p.key) ? 'الدفعة دي متسجلة قبل كده' : 'قسط ' + (inst.paidMonths + 1) + ' من ' + inst.totalMonths) + '</div></div>' +
+      '<div class="ms-sc-amt ms-money">' + esc(fmt(p.amount)) + ' ' + esc(sym(p.ccy)) + '</div></div>' +
+      '<div class="ms-sc-meta"><span class="ms-sms-tag">' + esc(dLabel(p.date, p.time)) + '</span></div>' + chips +
+      '<div class="ms-sc-links"><button type="button" onclick="msSmsBox(!document.getElementById(\'msSmsBox\').offsetParent)">عرض الرسالة</button><button type="button" onclick="msSmsClear()">مسح</button></div>';
+  }
+  window.msSmsPick = function (k) { C.pick = k; bnplCard(); };
+  function saveBnplPayment() {
+    const p = C.p, m = C.match, inst = m.list[C.pick];
+    if (isDup(p.key)) { showAlert('الرسالة دي متسجلة قبل كده', 'error'); return false; }
+    if (m.row) {
+      const paid = (inst.payments || []).find(x => x.date === m.row.t.date);
+      if (inst.paidMonths === 1 && inst.nextDue === instAddMonths(m.row.t.date, 1)) { inst.nextDue = instAddMonths(p.date, 1); inst.day = +inst.nextDue.slice(8, 10); }
+      if (paid) paid.date = p.date;
+      Object.assign(m.row.t, { smsKey: p.key, date: p.date, time: p.time });
+      saveRow(m.row);
+      saveInstallments();
+    }
+    else {
+      if (!Array.isArray(inst.payments)) inst.payments = [];
+      addPaymentTx(inst, p, inst.paidMonths + 1, payWallet(p));
+      inst.paidMonths++;
+      inst.lastPaidMonth = p.date.slice(0, 7);
+      if (inst.nextDue) inst.nextDue = instAddMonths(inst.nextDue, 1);
+      saveInstallments();
+    }
+    C = null; window.__smsCtx = null;
+    closeModal();
+    renderInstallments();
+    renderAll();
+    toast(m.row ? 'الدفعة كانت متسجلة ومتحسبتش تاني' : 'اتسجلت دفعة ' + inst.name, 'success');
+    return false;
+  }
+  window.msSmsFirstPaid = function (on) { C.firstPaid = on; instCard(); refresh(); };
+
   function instCard() {
     const p = C.p, months = C.months || 0;
     const opts = [...new Set([2, 3, 4, 6, 12].concat(p.parts ? [p.parts] : []))].sort((a, b) => a - b);
@@ -30210,14 +30323,23 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
     $('msSmsCard').innerHTML =
       '<div class="ms-sc-top"><div class="ms-sc-ico">📆</div><div class="ms-sc-mid"><div class="ms-sc-mer" dir="auto">' + esc(p.merchant) + '</div><div class="ms-sc-sub">قسط ' + esc(PROV_LBL[p.provider] || p.provider) + (p.parts ? ' · دفعة مقسمة إلى ' + p.parts : '') + '</div></div>' +
       '<div class="ms-sc-amt ms-money">' + esc(fmt(p.amount)) + ' ' + esc(sym(p.ccy)) + (months ? '<small>' + esc(fmt(p.amount / months)) + ' ' + esc(sym(p.ccy)) + ' كل شهر</small>' : '') + '</div></div>' +
-      '<div class="ms-sc-meta"><span class="ms-sms-tag' + (p.dateGuess ? ' warn' : '') + '">' + esc(dLabel(p.date)) + (p.dateGuess ? ' (لحظة اللصق)' : '') + '</span>' + (isDup(p.key) ? '<span class="ms-sms-tag warn">الرسالة دي متسجلة قبل كده</span>' : '') + '</div>' +
+      '<div class="ms-sc-meta"><span class="ms-sms-tag' + (p.dateGuess && !p.pay ? ' warn' : '') + '">' + esc(dLabel(p.date)) + (p.dateGuess && !p.pay ? ' (لحظة اللصق)' : '') + '</span>' +
+      (months ? '<span class="ms-sms-tag">' + (C.firstPaid ? 'الباقي ' + esc(fmt(p.amount - p.amount / months)) + ' · الدفعة الجاية ' : 'أول دفعة ') + esc(dLabel(nextDueOf(p))) + '</span>' : '') + (isDup(p.key) ? '<span class="ms-sms-tag warn">الرسالة دي متسجلة قبل كده</span>' : '') + '</div>' +
       '<div class="ms-sb-lbl" style="margin-top:12px">هتقسمها على كام شهر؟</div><div class="ms-sb-chips" style="padding-bottom:0">' + chips + '</div>' +
+      (p.pay ? '' : '<div class="ms-sb-lbl" style="margin-top:12px">الدفعة الأولى اتخصمت؟</div><div class="ms-sb-chips" style="padding-bottom:0">' +
+        [[true, 'أيوه'], [false, 'لسه']].map(o => '<button type="button" class="ms-sb-chip' + (C.firstPaid === o[0] ? ' on' : '') + '" onclick="msSmsFirstPaid(' + o[0] + ')">' + o[1] + '</button>').join('') + '</div>') +
       '<div class="ms-sc-links"><button type="button" onclick="msSmsBox(!document.getElementById(\'msSmsBox\').offsetParent)">عرض الرسالة</button><button type="button" onclick="msSmsClear()">مسح</button></div>';
   }
   window.msSmsMonths = function (n) {
     if (!C || !C.p || C.p.kind !== 'installment') return;
     C.months = n; instCard(); refresh();
   };
+  function nextDueOf(p) {
+    const today = instIso(new Date());
+    if (p.msgDate && p.msgDate > p.date) return p.msgDate;
+    const next = instAddMonths(p.date, 1);
+    return C.firstPaid || next > today ? next : instAddMonths(today, 1);
+  }
   function fillInstallment(p) {
     window.selType('expense');
     const sg = suggest(p), grid = $('expCatGrid');
@@ -30225,7 +30347,12 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
     window.selECat = sg ? sg.cat : '';
     if (sg) { const chip = chipOf(sg.cat); chip.classList.add('sug'); chip.classList.remove('ms-hide'); }
     grid.dispatchEvent(new Event('click'));
-    C.sug = sg; C.walletOk = true; C.plan = null; C.months = 0;
+    const before = p.pay ? null : earlierPayment(p, p.parts);
+    if (before) {
+      p.date = before.t.date; p.dateGuess = false;
+      p.parts = p.parts || partsFrom(p.amount, before.t.origAmount || before.t.amount);
+    }
+    C.sug = sg; C.walletOk = true; C.plan = null; C.months = p.parts; C.firstPaid = true;
     instCard();
     mode('ms-sms-needw', false);
   }
@@ -30237,21 +30364,31 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
       if (C.sug && window.selECat === C.sug.cat) C.catOk = true;
       else { showAlert('اختار الفئة الأول', 'error'); return false; }
     }
-    const cat = window.selECat, k = mk(p.merchant), now = new Date();
+    const cat = window.selECat, k = mk(p.merchant), now = new Date(), months = C.months;
     if (k) { const r = catRules(); if (r[k] !== cat) { r[k] = cat; window.msStore.setRaw(CAT_KEY, JSON.stringify(r)); } }
-    installments.push({
-      id: 'inst_' + Date.now(), name: p.merchant, totalAmount: p.amount, monthlyPayment: p.amount / C.months, totalMonths: C.months,
-      currency: p.ccy, day: +p.date.slice(8, 10), cat, paidMonths: 0, startMonth: monthKey(now.getFullYear(), now.getMonth()), lastPaidMonth: null,
-      provider: p.provider, store: p.merchant, nextDue: p.date, payAccountId: '', fees: 0, payments: [], smsKey: p.key
-    });
+    const earlier = earlierPayment(p, months);
+    const wallet = earlier ? earlier.account : payWallet(p);
+    const paid = earlier || C.firstPaid ? 1 : 0;
+    const due = nextDueOf(p);
+    const inst = {
+      id: 'inst_' + Date.now(), name: p.merchant, totalAmount: p.amount, monthlyPayment: p.amount / months, totalMonths: months,
+      currency: p.ccy, day: +due.slice(8, 10), cat, paidMonths: paid, startMonth: monthKey(now.getFullYear(), now.getMonth()),
+      lastPaidMonth: paid ? p.date.slice(0, 7) : null, provider: p.provider, store: p.merchant, nextDue: due,
+      payAccountId: wallet && !wallet.startsWith('cc_') ? wallet : '', fees: 0, payments: [], smsKey: p.key
+    };
+    if (earlier) {
+      Object.assign(earlier.t, { instId: inst.id, name: `💳 ${inst.name} (قسط 1/${months})`, cat, category: cat });
+      saveRow(earlier);
+      inst.payments.push({ n: 1, date: earlier.t.date, amount: inst.monthlyPayment, currency: p.ccy, accountId: wallet, kind: 'manual' });
+    } else if (paid) addPaymentTx(inst, p, 1, wallet);
+    installments.push(inst);
     saveInstallments();
-    const months = C.months;
     C = null; window.__smsCtx = null;
     closeModal();
-    if (typeof renderInstallments === 'function') renderInstallments();
+    renderInstallments();
     if (typeof updateMenuCounts === 'function') updateMenuCounts();
-    if (typeof renderAll === 'function') renderAll();
-    toast('اتسجل قسط ' + p.merchant + ' على ' + months + ' شهور', 'success');
+    renderAll();
+    toast('اتسجل قسط ' + p.merchant + ' على ' + months + ' دفعات', 'success');
     return false;
   }
   window.msSmsEdit = function () {
@@ -30269,7 +30406,7 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
     const seen = new Set(), rows = []; let skipped = 0;
     parts.forEach(t => {
       const p = window.parseNbeSms(t);
-      if (!p.ok || !SUPPORTED[p.ccy] || p.kind === 'installment') { skipped++; return; }
+      if (!p.ok || !SUPPORTED[p.ccy] || p.kind === 'installment' || (p.bnpl && bnplMatch(p))) { skipped++; return; }
       const pl = plan(p, null);
       rows.push({ p, pl, cat: '', catOk: false, acc: '', dup: isDup(p.key) || seen.has(p.key), done: false });
       seen.add(p.key);
@@ -30362,16 +30499,21 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
     const keepCard = C && C.cardId ? C.cardId : null;
     const fail = msg => { C = keepCard ? { p: null, catOk: false, sug: null, cardId: keepCard } : null; window.__smsCtx = C; B = null; info.textContent = msg; view(); normalLabel(); };
     if (!raw.trim()) { fail(''); return; }
-    const many = parseMany(raw);
+    const whole = window.parseNbeSms(raw);
+    if (whole.reason === 'manybnpl') { fail('الصق طلب تقسيط واحد في المرة'); return; }
+    const many = whole.ok && whole.kind === 'installment' ? null : parseMany(raw);
     if (many) { B = many; C = null; window.__smsCtx = null; info.textContent = ''; boxOpen = false; view(); list(); return; }
     B = null;
-    const p = window.parseNbeSms(raw);
+    const p = whole;
     if (!p.ok) { fail(p.reason === 'cardpay' ? 'دي رسالة سداد بطاقة، مش مصروف. سجّلها من شاشة البطاقة' : (raw.trim().length > 25 ? 'مش فاهم الرسالة دي. الصق النص كامل' : '')); return; }
     if (!SUPPORTED[p.ccy]) { fail('العملة ' + p.ccy + ' مش مدعومة في التطبيق'); return; }
     C = { p, catOk: false, sug: null, cardId: keepCard, walletOk: true, plan: null };
     window.__smsCtx = C;
     info.textContent = ''; boxOpen = false;
-    if (p.kind === 'installment') fillInstallment(p); else fill(p, plan(p, keepCard));
+    const match = p.bnpl ? bnplMatch(p) : null;
+    if (p.kind === 'installment') fillInstallment(p);
+    else if (match) { p.kind = 'bnplpay'; C.match = match; C.pick = 0; bnplCard(); mode('ms-sms-needw', false); }
+    else fill(p, plan(p, keepCard));
     view(); refresh();
   };
   window.msSmsPaste = async function () {
@@ -30416,6 +30558,7 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
     if (B) { if (B.running) return true; saveBatch(); return false; }
     if (!C || !C.p) return true;
     if (C.p.kind === 'installment') return saveInstallmentFromSms();
+    if (C.p.kind === 'bnplpay') return saveBnplPayment();
     if (isDup(C.p.key)) { showAlert('الرسالة دي متسجلة قبل كده', 'error'); return false; }
     if (!C.walletOk) { showAlert('اختار المحفظة الأول', 'error'); return false; }
     const t = window.txType;
@@ -32804,6 +32947,741 @@ body.ms-modal-open .season-particle,body.ms-modal-open .skeleton,body.ms-modal-o
   if ($('fAccount')) $('fAccount').addEventListener('change', cardHint);
   if ($('expCatGrid')) $('expCatGrid').addEventListener('click', budgetHint);
   document.querySelectorAll('#modal .type-row .type-btn').forEach(b => b.addEventListener('click', () => setTimeout(window.msAddTxRefresh, 0)));
+})();
+</script>
+<style id="ms-cards-v70">
+#creditCardsModal .modal-hint{display:none;}
+#creditCardsModal.ccb-buys .sheet > .save-btn{display:none;}
+.ccb{display:flex;flex-direction:column;gap:12px;margin-top:8px;text-align:right;}
+.ccb button{font-family:inherit;cursor:pointer;color:var(--text);}
+.ccb input,.ccbs input,.ccbs select{font-family:inherit;font-size:16px;background:var(--card2);color:var(--text);border:0.5px solid var(--border);border-radius:12px;padding:10px 12px;width:100%;box-sizing:border-box;}
+.ccb-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;background:var(--card2);border-radius:12px;padding:3px;}
+.ccb-tabs button{border:0;background:transparent;border-radius:8px;padding:8px;font-size:13px;font-weight:600;}
+.ccb .ccb-tabs button.on{background:var(--accent);color:#0d1117;}
+.ccb-box{background:var(--card2);border-radius:16px;padding:14px;}
+.ccb-box h3{margin:0 0 8px;font-size:13px;font-weight:600;}
+.ccb-mut{color:var(--muted);font-size:11px;line-height:1.7;}
+.ccb-row{display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:13px;}
+.ccb-best{background:rgba(63,185,80,.1);border:1px solid rgba(63,185,80,.35);border-radius:16px;padding:12px 14px;}
+.ccb-best b{display:block;color:var(--green);font-size:16px;font-weight:600;}
+.ccb-stack{display:flex;flex-direction:column;}
+.ccb .ccb-face{display:flex;flex-direction:column;justify-content:space-between;gap:8px;width:100%;height:150px;border:2px solid rgba(255,255,255,.12);border-radius:18px;padding:14px;color:#fff;text-align:right;position:relative;box-shadow:0 -4px 14px rgba(0,0,0,.35);box-sizing:border-box;}
+.ccb-face + .ccb-face{margin-top:-44px;}
+.ccb .ccb-face.on{border-color:var(--accent);}
+.ccb-face .r{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;font-size:11px;}
+.ccb-face .r.h{align-items:center;font-size:13px;font-weight:600;}
+.ccb-face .r b{display:block;font-size:20px;font-weight:600;direction:ltr;text-align:right;}
+.ccb-face .n{direction:ltr;text-align:left;letter-spacing:3px;font-size:13px;opacity:.9;}
+.ccb-bar{height:6px;border-radius:3px;background:var(--border);overflow:hidden;margin:8px 0;}
+.ccb-bar span{display:block;height:100%;background:var(--accent);}
+.ccb .ccb-pri{width:100%;border:0;border-radius:12px;background:var(--accent);color:#0d1117;padding:11px;font-size:13px;font-weight:600;margin-top:8px;}
+.ccb-btns{display:flex;gap:6px;margin-top:6px;}
+.ccb-btns button{flex:1;background:transparent;border:0.5px solid var(--border);border-radius:10px;padding:9px 4px;font-size:13px;}
+.ccb .ccb-link{background:none;border:0;color:var(--accent);font-size:11px;padding:8px 0 0;}
+.ccb-tl{display:flex;gap:10px;}
+.ccb-tl i{display:flex;flex-direction:column;align-items:center;width:12px;flex-shrink:0;}
+.ccb-tl i::before{content:'';width:12px;height:12px;border-radius:50%;background:var(--c);flex-shrink:0;margin-top:4px;}
+.ccb-tl i::after{content:'';width:2px;flex:1;background:var(--border);}
+.ccb-tl:last-of-type i::after{display:none;}
+.ccb-tl > div{flex:1;display:flex;justify-content:space-between;gap:8px;padding-bottom:12px;font-size:13px;}
+.ccb-chips{display:flex;gap:6px;flex-wrap:wrap;}
+.ccb .ccb-chips button,.ccbs .ccb-chips button{background:var(--card2);border:0.5px solid var(--border);border-radius:999px;padding:6px 12px;font-size:13px;font-family:inherit;color:var(--text);cursor:pointer;}
+.ccb .ccb-box .ccb-chips button{background:var(--card);}
+.ccb .ccb-chips button.on,.ccbs .ccb-chips button.on{background:var(--accent);border-color:var(--accent);color:#0d1117;font-weight:600;}
+.ccb-warn{border:1px solid var(--red);border-radius:16px;padding:12px 14px;font-size:13px;line-height:1.8;}
+.ccb-amber{border:1px solid var(--warn);border-radius:16px;padding:12px 14px;font-size:13px;line-height:1.8;}
+.ccb-ghd{display:flex;justify-content:space-between;align-items:flex-end;gap:8px;margin:4px 4px 6px;font-size:13px;font-weight:600;}
+.ccb-list{background:var(--card2);border-radius:14px;overflow:hidden;}
+.ccb .ccb-tx{display:flex;justify-content:space-between;align-items:center;gap:8px;width:100%;background:transparent;border:0;padding:11px 12px;text-align:right;font-size:13px;}
+.ccb .ccb-tx + .ccb-tx{border-top:0.5px solid var(--border);}
+.ccb-tx > span:first-child{min-width:0;flex:1;}
+.ccb-tx .t{display:block;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
+.ccb-tx .s{display:block;font-size:11px;color:var(--muted);}
+.ccb-tx .a{flex-shrink:0;text-align:left;font-weight:600;}
+.ccb-tx .a small{display:block;font-size:11px;font-weight:600;}
+.ccbs{display:flex;flex-direction:column;gap:10px;text-align:right;}
+.ccbs .act{width:100%;background:var(--card2);border:0.5px solid var(--border);border-radius:12px;padding:11px;font-family:inherit;font-size:13px;color:var(--text);cursor:pointer;}
+.ccbs .act.pri{background:var(--accent);color:#0d1117;border-color:var(--accent);font-weight:600;}
+.ccbs .act.on{border-color:var(--accent);color:var(--accent);}
+.ccbs .act.danger{color:var(--red);}
+.ccbs .two{display:grid;grid-template-columns:1fr 1fr;gap:6px;}
+.ccbs label{font-size:11px;font-weight:600;color:var(--muted);display:block;margin-bottom:4px;}
+</style>
+<script id="ms-cards-v70-js">
+(function () {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+  const cards = () => (Array.isArray(window.creditCards) ? window.creditCards : []);
+  const findCard = id => cards().find(c => c.id === id);
+  const insts = () => (Array.isArray(window.installments) ? window.installments : []);
+  const toast = (m, t) => { if (window.showToast) window.showToast(m, t || 'info'); };
+  const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
+  const money = n => r2(n).toLocaleString('en-US', { maximumFractionDigits: 2 });
+  const absAmt = t => Math.abs(Number(t.amount) || 0);
+  const MONTHS = ['يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'نوفمبر', 'ديسمبر'];
+  const pad = n => String(n).padStart(2, '0');
+  const isoOf = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  const todayIso = () => isoOf(new Date());
+  const dateOf = s => new Date(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
+  const daysFromToday = s => Math.round((dateOf(s) - dateOf(todayIso())) / 86400000);
+  const dayText = s => { const d = dateOf(s); return d.getDate() + ' ' + MONTHS[d.getMonth()] + (d.getFullYear() !== new Date().getFullYear() ? ' ' + d.getFullYear() : ''); };
+  const daysWord = n => (n === 1 ? 'يوم' : n === 2 ? 'يومين' : n >= 3 && n <= 10 ? n + ' أيام' : n + ' يوم');
+  const addMonthsIso = (s, k) => {
+    const d = dateOf(s);
+    const last = new Date(d.getFullYear(), d.getMonth() + k + 1, 0).getDate();
+    return isoOf(new Date(d.getFullYear(), d.getMonth() + k, Math.min(d.getDate(), last)));
+  };
+  const nameKey = s => String(s || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const symOf = c => (c.currency === 'EGP' ? 'ج.م' : c.currency === 'USD' ? '$' : c.currency === 'EUR' ? '€' : 'ر.س');
+  const toBaseOf = (v, c) => toBase(curToSAR(Number(v) || 0, c.currency || 'SAR'));
+  const baseSym = () => (BASE_LABELS[baseCurrency] || BASE_LABELS.SAR).sym;
+  const BANKS = {
+    snb: ['الأهلي السعودي', '#0b7a47', '#064e3b'], alrajhi: ['الراجحي', '#1e40af', '#1e3a8a'], riyad: ['الرياض', '#1e3a8a', '#0f172a'],
+    sab: ['ساب', '#b91c1c', '#7f1d1d'], alinma: ['الإنماء', '#6d28d9', '#4c1d95'], albilad: ['البلاد', '#0e7490', '#155e75'],
+    aljazira: ['الجزيرة', '#0f766e', '#134e4a'], anb: ['العربي الوطني', '#1d4ed8', '#1e3a8a'], bsf: ['الفرنسي', '#4f46e5', '#3730a3'],
+    stcpay: ['STC Pay', '#7c3aed', '#4c1d95'], cib: ['CIB', '#7c2d12', '#451a03'], nbe: ['الأهلي المصري', '#15803d', '#14532d'],
+    cae: ['بنك مصر', '#991b1b', '#450a0a'], qnb: ['QNB', '#7e22ce', '#581c87'], other: ['بطاقة', '#475569', '#1e293b']
+  };
+  const bankOf = c => BANKS[c.bankPreset || c.bank] || BANKS.other;
+  const cardName = c => c.name || bankOf(c)[0];
+
+  const S = { view: 'cards', sel: null, filter: 'all', q: '', sim: '', monthly: 0, allPaid: false };
+
+  function planOf(card, t) {
+    const id = t.planId || t.instId;
+    if (!id || t.installment) return null;
+    const i = insts().find(x => x.id === id && x.linkedCardId === card.id);
+    return i && Number(i.totalMonths) > 1 ? i : null;
+  }
+
+  function openItems(card) {
+    const txs = (card.transactions || []).filter(t => absAmt(t) > 0);
+    const dated = txs.map(t => String(t.date || '').slice(0, 10)).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort();
+    const first = dated[0] || todayIso();
+    const adjust = Number(card.balanceAdjust) || 0;
+    let credit = adjust < 0 ? -adjust : 0;
+    const items = [];
+    if (adjust > 0) items.push({ t: null, amount: adjust, date: first, order: 0 });
+    for (const t of txs) {
+      if (t.type === 'payment' || t.type === 'refund') { credit += absAmt(t); continue; }
+      if (t.type !== 'purchase' && t.type !== 'fee') continue;
+      const date = /^\d{4}-\d{2}-\d{2}/.test(String(t.date)) ? String(t.date).slice(0, 10) : todayIso();
+      const plan = planOf(card, t);
+      if (!plan) { items.push({ t, amount: absAmt(t), date, order: 1 }); continue; }
+      const n = Number(plan.totalMonths), per = r2(absAmt(t) / n);
+      for (let k = 0; k < n; k++) items.push({ t, amount: k === n - 1 ? r2(absAmt(t) - per * (n - 1)) : per, date: addMonthsIso(date, k), order: 1, part: k + 1, parts: n });
+    }
+    items.sort((a, b) => a.date.localeCompare(b.date) || a.order - b.order);
+    for (const it of items) {
+      const paid = Math.min(credit, it.amount);
+      credit = r2(credit - paid);
+      it.left = r2(it.amount - paid);
+      const d = window.ccPurchaseDue(card, it.date);
+      it.due = d.dueDate;
+      it.stmt = d.stmtDate;
+      it.card = card;
+    }
+    return items;
+  }
+
+  function cardState(card) {
+    const calc = window.calcCard(card);
+    const items = openItems(card);
+    const unpaid = items.filter(i => i.left > 0.005);
+    const today = todayIso();
+    const overdue = r2(unpaid.filter(i => i.due < today).reduce((s, i) => s + i.left, 0));
+    const nextDue = unpaid.map(i => i.due).filter(d => d >= today).sort()[0] || null;
+    const dueNow = r2(unpaid.filter(i => i.due < today || i.due === nextDue).reduce((s, i) => s + i.left, 0));
+    const planned = r2(unpaid.filter(i => i.part && i.date > today).reduce((s, i) => s + i.left, 0));
+    let minimum = 0;
+    try { minimum = window.calcPaymentDue(card).minimumDue || 0; } catch (e) { minimum = 0; }
+    return { card, calc, items, unpaid, overdue, nextDue, dueNow, planned, minimum: Math.min(minimum, Math.max(0, calc.balance)) };
+  }
+
+  const dueLabel = st => (st.overdue > 0 ? 'متأخر' : !st.nextDue ? 'مفيش مستحقات' : daysFromToday(st.nextDue) === 0 ? 'السداد النهارده' : 'السداد بعد ' + daysWord(daysFromToday(st.nextDue)));
+
+  function purchases() {
+    const out = [];
+    cards().forEach(card => (card.transactions || []).forEach(t => { if (t.type === 'purchase' && absAmt(t) > 0) out.push({ card, t }); }));
+    return out;
+  }
+  function repeats() {
+    const groups = new Map();
+    purchases().forEach(p => {
+      if (p.t.installment || planOf(p.card, p.t)) return;
+      const k = p.card.id + '|' + nameKey(p.t.name);
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(p);
+    });
+    const out = [];
+    groups.forEach(list => {
+      list.sort((a, b) => String(a.t.date).localeCompare(String(b.t.date)));
+      const months = new Set(list.map(p => String(p.t.date).slice(0, 7)));
+      if (months.size < 2 || months.size !== list.length) return;
+      const amounts = list.map(p => absAmt(p.t));
+      const last = list[list.length - 1];
+      const n = amounts.length;
+      const rise = n >= 3 && Math.abs(amounts[n - 2] - amounts[n - 3]) < 0.005 && amounts[n - 1] > amounts[n - 2] + 0.005 && daysFromToday(String(last.t.date).slice(0, 10)) >= -45;
+      const steady = Math.max(...amounts) <= Math.min(...amounts) * 1.25;
+      if (!rise && !steady) return;
+      out.push({ list, card: last.card, name: last.t.name, rise, from: rise ? amounts[n - 2] : 0, to: amounts[n - 1] });
+    });
+    return out;
+  }
+  function duplicate() {
+    const groups = new Map();
+    purchases().forEach(p => {
+      if (p.t.installment || p.t.dupOk || p.t.review) return;
+      const k = [p.card.id, nameKey(p.t.name), absAmt(p.t), String(p.t.date).slice(0, 10)].join('|');
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(p);
+    });
+    return [...groups.values()].find(g => g.length > 1) || null;
+  }
+  const refunded = (card, t) => (card.transactions || []).some(x => x.type === 'refund' && Math.abs(absAmt(x) - absAmt(t)) < 0.005 && String(x.date) >= String(t.date));
+  const waiting = p => p.t.refundWait && !refunded(p.card, p.t);
+
+  function tabs() {
+    return `<div class="ccb-tabs"><button class="${S.view === 'cards' ? 'on' : ''}" data-a="view" data-v="cards">بطاقاتي</button><button class="${S.view === 'buys' ? 'on' : ''}" data-a="view" data-v="buys">مشتريات الفيزا</button></div>`;
+  }
+
+  function bestHtml(states) {
+    const today = todayIso();
+    const options = states.filter(s => s.overdue <= 0 && (!s.calc.limit || s.calc.available > 0))
+      .map(s => ({ s, d: window.ccPurchaseDue(s.card, today) }))
+      .sort((a, b) => b.d.daysToDue - a.d.daysToDue);
+    if (!options.length) return `<div class="ccb-amber">مفيش بطاقة أنصحك تشتري بيها دلوقتي: يا عليها متأخر يا حدها خلص.</div>`;
+    const top = options[0], next = options[1];
+    const why = next ? `${esc(cardName(next.s.card))}: ${daysWord(next.d.daysToDue)} بس، لأن كشفها ${next.d.daysToStmt === 0 ? 'النهارده' : 'بعد ' + daysWord(next.d.daysToStmt)}` : '';
+    return `<div class="ccb-best"><span class="ccb-mut">تشتري النهارده؟ ادفع بـ</span><b>${esc(cardName(top.s.card))} · ${daysWord(top.d.daysToDue)} سماح</b><span class="ccb-mut">تدفعها ${dayText(top.d.dueDate)}${why ? ' · ' + why : ''}</span></div>`;
+  }
+
+  function faceHtml(s, on) {
+    const c = s.card, b = bankOf(c);
+    return `<button class="ccb-face${on ? ' on' : ''}" data-a="card" data-id="${esc(c.id)}" style="background:linear-gradient(135deg,${b[1]},${b[2]})">
+      <span class="r h"><span>${esc(cardName(c))}</span><span>${esc(String(c.type || c.cardType || 'visa').toUpperCase())}</span></span>
+      <span class="r"><span>المتاح<b>${money(s.calc.available)}</b></span><span>${dueLabel(s)}</span></span>
+      <span class="n">•••• •••• •••• ${esc(c.last4 || c.lastFour || '••••')}</span>
+    </button>`;
+  }
+
+  function selectedHtml(s) {
+    const c = s.card, sym = symOf(c);
+    const due = s.dueNow > 0 ? `<div class="ccb-row"><span class="ccb-mut">${s.overdue > 0 ? 'مطلوب دلوقتي، فيه متأخر' : 'المطلوب ' + dayText(s.nextDue)}</span><b style="${s.overdue > 0 ? 'color:var(--red)' : ''}">${money(s.dueNow)} ${sym}</b></div>` : '<div class="ccb-mut">مفيش حاجة مطلوبة</div>';
+    const min = s.minimum > 0 && s.minimum < s.dueNow ? `<div class="ccb-row"><span class="ccb-mut">أقل مبلغ تسدده</span><span>${money(s.minimum)} ${sym}</span></div>` : '';
+    return `<div class="ccb-box">
+      <div class="ccb-row"><span>${esc(cardName(c))}: مستخدم</span><b>${money(Math.max(0, s.calc.balance))}${s.calc.limit ? ' من ' + money(s.calc.limit) : ''}</b></div>
+      <div class="ccb-bar"><span style="width:${s.calc.utilization}%"></span></div>
+      ${due}${min}
+      <button class="ccb-pri" data-a="cardBuys" data-id="${esc(c.id)}">كل المشتريات</button>
+      <div class="ccb-btns"><button data-a="buy" data-id="${esc(c.id)}">+ شراء</button><button data-a="pay" data-id="${esc(c.id)}">سداد</button><button data-a="detail" data-id="${esc(c.id)}">التفاصيل</button></div>
+      <button class="ccb-link" data-a="extras" data-id="${esc(c.id)}">تاريخ الانتهاء والرسوم والمكافآت</button>
+    </div>`;
+  }
+
+  function lineHtml(states) {
+    const today = todayIso(), events = [];
+    states.forEach(s => {
+      const c = s.card, next = window.ccPurchaseDue(c, today);
+      events.push({ d: next.stmtDate, t: 'كشف ' + cardName(c), s: 'اللي تشتريه بعده يتأجل للكشف الجاي', v: '', c: 'var(--muted)' });
+      const byDue = new Map();
+      s.unpaid.forEach(i => { if (daysFromToday(i.due) <= 75) byDue.set(i.due, r2((byDue.get(i.due) || 0) + i.left)); });
+      byDue.forEach((amt, d) => events.push({ d, t: (d < today ? 'متأخر: ' : 'سداد ') + cardName(c), s: d < today ? 'مش متسجل سداده' : d === today ? 'النهارده' : 'بعد ' + daysWord(daysFromToday(d)), v: money(amt) + ' ' + symOf(c), c: d < today ? 'var(--red)' : 'var(--accent)' }));
+    });
+    events.sort((a, b) => a.d.localeCompare(b.d));
+    const rows = [{ d: today, t: 'إنت هنا', s: '', v: '', c: 'var(--green)' }].concat(events);
+    rows.sort((a, b) => a.d.localeCompare(b.d) || (a.t === 'إنت هنا' ? -1 : b.t === 'إنت هنا' ? 1 : 0));
+    return `<div class="ccb-box"><h3>خط الشهر</h3>${rows.slice(0, 10).map(e => `<div class="ccb-tl" style="--c:${e.c}"><i></i><div><span><b>${esc(e.t)}</b><br><span class="ccb-mut">${dayText(e.d)}${e.s ? ' · ' + e.s : ''}</span></span><b>${e.v}</b></div></div>`).join('')}
+      <button class="ccb-pri" data-a="ics">ضيف مواعيد السداد لتقويم الآيفون</button></div>`;
+  }
+
+  function payoff(total, rate, monthly) {
+    let bal = total, months = 0, fees = 0;
+    while (bal > 0.005 && months < 240) {
+      months++;
+      bal = r2(bal - Math.min(monthly, bal));
+      if (bal <= 0.005) break;
+      const fee = r2(bal * rate);
+      if (monthly <= fee) return null;
+      fees += fee;
+      bal = r2(bal + fee);
+    }
+    return bal > 0.005 ? null : { months, fees: r2(fees) };
+  }
+
+  function planTotals(states) {
+    let total = 0, weighted = 0, planned = 0;
+    states.forEach(s => {
+      const own = Math.max(0, s.calc.balance - s.planned);
+      const b = toBaseOf(own, s.card);
+      total += b;
+      weighted += b * s.calc.profitRate / 100;
+      planned += toBaseOf(s.planned, s.card);
+    });
+    return { total: r2(total), rate: total > 0 ? weighted / total : 0, planned: r2(planned) };
+  }
+
+  function planResult(states) {
+    const p = planTotals(states), res = payoff(p.total, p.rate, S.monthly);
+    if (!(S.monthly > 0)) return '';
+    if (!res) return '<b style="color:var(--red)">المبلغ ده أقل من الرسوم الشهرية، المديونية مش هتخلص.</b>';
+    return `<b>تخلص في ${res.months === 1 ? 'شهر واحد' : res.months === 2 ? 'شهرين' : res.months <= 10 ? res.months + ' شهور' : res.months + ' شهر'}</b><br><span style="color:${res.fees > 0 ? 'var(--warn)' : 'var(--green)'}">${res.fees > 0 ? 'رسوم تقريبية ' + money(res.fees) + ' ' + baseSym() : 'من غير رسوم لو سددته قبل الميعاد'}</span>`;
+  }
+
+  function planHtml(states) {
+    const p = planTotals(states);
+    if (!(p.total > 0)) return '';
+    const up = v => Math.ceil(v / 100) * 100;
+    const options = [...new Set([up(p.total / 6), up(p.total / 3), up(p.total / 2)].filter(v => v < p.total))];
+    if (!(S.monthly > 0) || S.monthly > p.total) S.monthly = options[1] || options[0] || p.total;
+    const order = states.filter(s => s.nextDue || s.overdue > 0).sort((a, b) => (b.overdue > 0) - (a.overdue > 0) || String(a.nextDue).localeCompare(String(b.nextDue)));
+    const chips = options.map(v => `<button class="${S.monthly === v ? 'on' : ''}" data-a="monthly" data-v="${v}">${money(v)}</button>`).join('') + `<button class="${S.monthly === p.total ? 'on' : ''}" data-a="monthly" data-v="${p.total}">الكل</button>`;
+    return `<div class="ccb-box"><h3>خطة السداد</h3><div class="ccb-mut" style="margin-bottom:8px">عليك ${money(p.total)} ${baseSym()}${p.planned > 0 ? ' غير أقساط جاية ' + money(p.planned) : ''}. تقدر تدفع كام في الشهر؟</div>
+      <div class="ccb-chips">${chips}</div>
+      <input type="number" inputmode="decimal" data-i="monthly" placeholder="أو اكتب مبلغ" style="margin:8px 0;background:var(--card)">
+      <div id="ccbPlan" style="font-size:13px;line-height:1.8">${planResult(states)}</div>
+      ${states.length > 1 && order.length ? `<div class="ccb-mut" style="margin-top:6px">ابدأ بـ ${esc(cardName(order[0].card))} لأن ميعادها أقرب</div>` : ''}</div>`;
+  }
+
+  function expiryHtml(states) {
+    return states.map(s => {
+      const c = s.card;
+      if (!/^\d{4}-\d{2}$/.test(c.expiry || '')) return '';
+      const [y, m] = c.expiry.split('-').map(Number);
+      const left = daysFromToday(isoOf(new Date(y, m, 0)));
+      if (left > 90) return '';
+      const subs = new Set(repeats().filter(g => g.card.id === c.id).map(g => g.name));
+      (Array.isArray(window.recurringTxs) ? window.recurringTxs : []).forEach(r => { if (r && r.account === 'cc_' + c.id && r.name) subs.add(r.name); });
+      return `<div class="ccb-warn"><b>${esc(cardName(c))} ${left < 0 ? 'انتهت' : 'بتنتهي'} ${pad(m)}/${String(y).slice(2)}</b><br>${subs.size ? 'لما الكارت الجديد يوصل غيره في: <b>' + [...subs].map(esc).join('، ') + '</b>' : 'لما الكارت الجديد يوصل غير بياناته في اشتراكاتك.'}</div>`;
+    }).join('');
+  }
+
+  function worthHtml(states) {
+    const since = addMonthsIso(todayIso(), -12);
+    const rows = states.filter(s => Number(s.card.annualFee) > 0).map(s => {
+      const c = s.card, sym = symOf(c), fee = Number(c.annualFee);
+      const spend = (c.transactions || []).reduce((sum, t) => (String(t.date) > since ? sum + (t.type === 'purchase' ? absAmt(t) : t.type === 'refund' ? -absAmt(t) : 0) : sum), 0);
+      const rate = Number(c.rewardRate) || 0;
+      let earned = null;
+      if (c.rewardType === 'cashback_pct' && rate > 0) earned = spend * rate / 100;
+      else if (c.rewardType === 'points' && rate > 0 && Number(c.pointValue) > 0) earned = spend * rate / 1000 * Number(c.pointValue);
+      else if (!c.rewardType || c.rewardType === 'none') earned = 0;
+      const diff = earned == null ? null : r2(earned - fee);
+      return `<div class="ccb-row" style="padding:8px 0;border-top:0.5px solid var(--border)"><span><b>${esc(cardName(c))}</b><br><span class="ccb-mut">${earned == null ? 'حط نسبة المكافأة وقيمة النقطة' : 'مكافآت ' + money(earned)} · رسوم ${money(fee)} ${sym}</span></span>${diff == null ? '' : `<b style="color:${diff >= 0 ? 'var(--green)' : 'var(--red)'};white-space:nowrap">${diff >= 0 ? 'أيوه، كسبان ' : 'لأ، خسران '}${money(Math.abs(diff))}</b>`}</div>`;
+    }).join('');
+    return rows ? `<div class="ccb-box"><h3>يستاهل رسومه؟ (آخر سنة)</h3>${rows}<div class="ccb-mut">على حسب المشتريات المتسجلة هنا بس</div></div>` : '';
+  }
+
+  function cardsHtml() {
+    const states = cards().map(cardState);
+    if (!states.length) return '<div class="ccb"><div class="ccb-box" style="text-align:center">مفيش بطاقات لسه. ضيف أول بطاقة من الزرار اللي تحت.</div></div>';
+    if (!findCard(S.sel)) S.sel = states[0].card.id;
+    const sel = states.find(s => s.card.id === S.sel);
+    const stack = states.filter(s => s !== sel).concat(sel);
+    const owed = states.reduce((a, s) => a + toBaseOf(Math.max(0, s.calc.balance), s.card), 0);
+    const avail = states.reduce((a, s) => a + toBaseOf(s.calc.available, s.card), 0);
+    return `<div class="ccb">${tabs()}
+      <div class="ccb-row ccb-box"><span><span class="ccb-mut">عليك</span><br><b style="font-size:20px">${money(owed)} ${baseSym()}</b></span><span style="text-align:left"><span class="ccb-mut">المتاح</span><br><b style="color:var(--green);font-size:16px">${money(avail)}</b></span></div>
+      ${bestHtml(states)}
+      <div class="ccb-stack">${stack.map(s => faceHtml(s, s === sel)).join('')}</div>
+      ${selectedHtml(sel)}${expiryHtml(states)}${lineHtml(states)}${planHtml(states)}${worthHtml(states)}
+    </div>`;
+  }
+
+  function allItems() {
+    return cards().flatMap(c => openItems(c));
+  }
+
+  const repeatSet = () => new Set(S.filter === 'repeat' ? repeats().flatMap(g => g.list.map(p => p.t)) : []);
+
+  function matches(item, repeated) {
+    const t = item.t, f = S.filter;
+    const q = nameKey(S.q);
+    if (q && !(nameKey(t.name).includes(q) || String(absAmt(t)).includes(q))) return false;
+    if (f === 'all') return true;
+    if (f.startsWith('card:')) return item.card.id === f.slice(5);
+    if (f.startsWith('month:')) return String(t.date).startsWith(f.slice(6));
+    if (f === 'refund') return !!t.refundWait || t.type === 'refund';
+    if (f === 'others') return !!t.person;
+    if (f.startsWith('person:')) return t.person === f.slice(7);
+    if (f === 'repeat') return repeated.has(t);
+    return true;
+  }
+
+  function visibleItems() {
+    const items = allItems().filter(i => i.t);
+    const shown = new Set(), repeated = repeatSet();
+    const out = items.filter(i => {
+      if (!matches(i, repeated)) return false;
+      if (!i.part || i.left <= 0.005) return true;
+      if (shown.has(i.t)) return false;
+      shown.add(i.t);
+      return true;
+    });
+    if (S.filter === 'refund') cards().forEach(c => (c.transactions || []).forEach(t => {
+      if (t.type === 'refund' && matches({ t, card: c })) out.push({ t, card: c, amount: absAmt(t), left: 0, date: String(t.date), credit: true });
+    }));
+    return out;
+  }
+
+  function simulate(items) {
+    let money_ = Number(S.sim) || 0;
+    if (!(money_ > 0)) return null;
+    const scope = S.filter.startsWith('card:') ? S.filter.slice(5) : null;
+    const pool = allItems().filter(i => i.left > 0.005 && (!scope || i.card.id === scope)).sort((a, b) => a.due.localeCompare(b.due) || a.date.localeCompare(b.date));
+    const result = new Map();
+    let full = 0, partial = 0, left = 0;
+    pool.forEach(i => {
+      const need = toBaseOf(i.left, i.card);
+      const got = Math.min(money_, need);
+      money_ = r2(money_ - got);
+      const rest = r2(need - got);
+      const share = need > 0 ? got / need : 0;
+      result.set((i.t ? i.t.id : 'open') + '|' + (i.part || 0) + '|' + i.card.id, { got: r2(i.left * share), rest: r2(i.left * (1 - share)) });
+      if (rest <= 0.005) full++; else if (got > 0) { partial++; left += rest; } else left += rest;
+    });
+    return { result, full, partial, left: r2(left), extra: money_ };
+  }
+
+  function rowHtml(i, sim) {
+    const t = i.t, c = i.card, sym = symOf(c);
+    const s = sim && sim.result.get(t.id + '|' + (i.part || 0) + '|' + c.id);
+    let state = '', color = 'var(--muted)';
+    if (i.credit) { state = 'استرجاع'; color = 'var(--green)'; }
+    else if (s) {
+      if (s.rest <= 0.005) { state = '✓ هتتسدد'; color = 'var(--green)'; }
+      else if (s.got > 0) { state = 'يتسدد ' + money(s.got); color = 'var(--warn)'; }
+      else state = 'لسه';
+    } else if (i.left <= 0.005) { state = '✓ متسددة'; color = 'var(--green)'; }
+    else if (i.left < i.amount - 0.005) { state = 'متبقي ' + money(i.left); color = 'var(--warn)'; }
+    const tags = [dayText(String(t.date).slice(0, 10)), esc(cardName(c))];
+    if (i.part) tags.push('قسط ' + i.part + ' من ' + i.parts);
+    if (t.type === 'fee') tags.push('رسوم');
+    if (t.person) tags.push('على ' + esc(t.person) + (t.personPaid ? ' ✓' : ''));
+    if (t.refundWait) tags.push(refunded(c, t) ? '✓ رجع' : 'مستني استرجاع');
+    if (t.review) tags.push('راجعها');
+    return `<button class="ccb-tx" data-a="tx" data-id="${esc(c.id)}" data-tx="${esc(t.id)}"><span><span class="t">${esc(t.name || 'عملية')}</span><span class="s">${tags.join(' · ')}</span></span><span class="a">${i.credit ? '+' : ''}${money(i.amount)} ${sym}<small style="color:${color}">${state}</small></span></button>`;
+  }
+
+  function listHtml() {
+    const items = visibleItems(), sim = simulate(items), today = todayIso();
+    const unpaid = items.filter(i => i.left > 0.005).sort((a, b) => a.due.localeCompare(b.due) || a.card.id.localeCompare(b.card.id) || b.date.localeCompare(a.date));
+    const paid = items.filter(i => i.left <= 0.005).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+    const groups = new Map();
+    unpaid.forEach(i => { const k = i.due + '|' + i.card.id; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); });
+    let html = '';
+    if (sim) html += `<div class="ccb-amber">${sim.full ? 'يغطي بالكامل: ' + sim.full + (sim.partial ? '، وجزء من اللي بعدها' : '') : 'يغطي جزء من أقرب عملية بس'}. ${sim.left > 0 ? 'يفضل عليك <b>' + money(sim.left) + ' ' + baseSym() + '</b>' : '<b style="color:var(--green)">كده خالص</b>' + (sim.extra > 0 ? ' ويزيد ' + money(sim.extra) : '')}</div>`;
+    groups.forEach(list => {
+      const c = list[0].card, late = list[0].due < today;
+      const total = r2(list.reduce((a, i) => a + i.left, 0));
+      html += `<div><div class="ccb-ghd"><span style="${late ? 'color:var(--red)' : ''}">${late ? 'فات ميعادها ' : 'تدفعها '}${dayText(list[0].due)}<br><span class="ccb-mut">${esc(cardName(c))} · ${late ? 'مش متسجل سداد' : 'كشف ' + dayText(list[0].stmt)}</span></span><span>${money(total)} ${symOf(c)}</span></div><div class="ccb-list">${list.map(i => rowHtml(i, sim)).join('')}</div></div>`;
+    });
+    if (paid.length) {
+      const some = S.allPaid ? paid : paid.slice(0, 15);
+      html += `<div><div class="ccb-ghd"><span>اتسددت واسترجاعات</span></div><div class="ccb-list">${some.map(i => rowHtml(i, null)).join('')}</div>${paid.length > some.length ? `<button class="ccb-link" data-a="allPaid">عرض الباقي (${paid.length - some.length})</button>` : ''}</div>`;
+    }
+    return html || '<div class="ccb-box ccb-mut" style="text-align:center">مفيش عمليات بالفلتر ده</div>';
+  }
+
+  function alertsHtml() {
+    let html = '';
+    const dup = duplicate();
+    if (dup) {
+      const p = dup[0];
+      html += `<div class="ccb-warn"><b>اتخصمت ${dup.length === 2 ? 'مرتين' : dup.length + ' مرات'}؟</b><br>${esc(p.t.name)} · ${money(absAmt(p.t))} ${symOf(p.card)} · ${dayText(String(p.t.date).slice(0, 10))}<div class="ccb-btns"><button data-a="dupOk">أيوه صح</button><button data-a="dupReview">علّمها أراجعها</button></div></div>`;
+    }
+    repeats().filter(g => g.rise).slice(0, 3).forEach(g => {
+      html += `<div class="ccb-amber"><b>${esc(g.name)} زاد</b> من ${money(g.from)} لـ ${money(g.to)} ${symOf(g.card)}، يعني ${money((g.to - g.from) * 12)} زيادة في السنة.</div>`;
+    });
+    const wait = purchases().filter(waiting);
+    if (wait.length) html += `<div class="ccb-amber">مستني استرجاع: <b>${wait.length}</b> بمبلغ <b>${money(wait.reduce((a, p) => a + toBaseOf(absAmt(p.t), p.card), 0))} ${baseSym()}</b></div>`;
+    const owed = new Map();
+    purchases().forEach(p => { if (p.t.person && !p.t.personPaid) owed.set(p.t.person, (owed.get(p.t.person) || 0) + toBaseOf(absAmt(p.t), p.card)); });
+    if (owed.size) html += `<div class="ccb-box"><h3>ليك عند الناس</h3>${[...owed].map(([name, v]) => `<button class="ccb-tx" data-a="filter" data-v="person:${esc(name)}" style="padding:8px 0"><span><span class="t">${esc(name)}</span></span><span class="a">${money(v)} ${baseSym()}</span></button>`).join('')}</div>`;
+    return html;
+  }
+
+  function buysHtml() {
+    const chip = (v, label) => `<button class="${S.filter === v ? 'on' : ''}" data-a="filter" data-v="${esc(v)}">${esc(label)}</button>`;
+    const months = [...new Set(purchases().map(p => String(p.t.date).slice(0, 7)).filter(m => /^\d{4}-\d{2}$/.test(m)))].sort().reverse().slice(0, 3);
+    const chips = chip('all', 'الكل')
+      + (cards().length > 1 ? cards().map(c => chip('card:' + c.id, cardName(c))).join('') : '')
+      + months.map(m => chip('month:' + m, MONTHS[+m.slice(5) - 1])).join('')
+      + chip('refund', 'استرجاع') + chip('others', 'على غيرك') + chip('repeat', 'متكرر')
+      + (S.filter.startsWith('person:') ? chip(S.filter, S.filter.slice(7)) : '');
+    const scope = S.filter.startsWith('card:') ? S.filter.slice(5) : null;
+    const states = cards().filter(c => !scope || c.id === scope).map(cardState);
+    const dueAll = r2(states.reduce((a, s) => a + toBaseOf(s.dueNow, s.card), 0));
+    const all = r2(states.reduce((a, s) => a + toBaseOf(Math.max(0, s.calc.balance), s.card), 0));
+    const payCard = scope || (cards().length === 1 ? cards()[0].id : null);
+    const simBox = all > 0 ? `<div class="ccb-box"><h3>لو سددت، مين يتغطى؟</h3><input type="number" inputmode="decimal" data-i="sim" value="${esc(S.sim)}" placeholder="اكتب المبلغ" style="background:var(--card)">
+      <div class="ccb-chips" style="margin-top:8px">${dueAll > 0 ? `<button data-a="sim" data-v="${dueAll}">المطلوب ${money(dueAll)}</button>` : ''}<button data-a="sim" data-v="${all}">الكل ${money(all)}</button><button data-a="sim" data-v="">امسح</button>${payCard ? `<button data-a="pay" data-id="${esc(payCard)}">سجّل سداد</button>` : ''}</div></div>` : '';
+    return `<div class="ccb">${tabs()}
+      <input type="search" data-i="q" value="${esc(S.q)}" placeholder="دور باسم المحل أو المبلغ">
+      <div class="ccb-chips">${chips}</div>
+      ${alertsHtml()}${simBox}
+      <div id="ccbList" style="display:flex;flex-direction:column;gap:12px">${listHtml()}</div>
+    </div>`;
+  }
+
+  function badge() {
+    const el = $('menuCCCount_v17');
+    if (!el) return;
+    el.textContent = String(cards().length).replace(/\d/g, d => '٠١٢٣٤٥٦٧٨٩'[d]);
+    el.classList.toggle('zero', !cards().length);
+  }
+
+  function render() {
+    const root = $('creditCardsList'), modal = $('creditCardsModal');
+    if (!root || !modal) return;
+    const title = modal.querySelector('.modal-title');
+    if (title) title.textContent = '💳 البطاقات';
+    modal.classList.toggle('ccb-buys', S.view === 'buys');
+    root.innerHTML = S.view === 'buys' ? buysHtml() : cardsHtml();
+    badge();
+  }
+
+  function refreshList() {
+    const list = $('ccbList');
+    if (list) list.innerHTML = listHtml();
+  }
+
+  function ensureSheet() {
+    let m = $('ccBuySheet');
+    if (m) return m;
+    m = document.createElement('div');
+    m.className = 'overlay stacked';
+    m.id = 'ccBuySheet';
+    m.innerHTML = '<div class="sheet" style="max-width:600px;margin:0 auto"><div class="modal-head"><div class="modal-title" id="ccBuyTitle"></div></div><div class="ccbs" id="ccBuyBody"></div></div>';
+    m.addEventListener('click', onSheetClick);
+    m.addEventListener('input', onSheetInput);
+    document.body.appendChild(m);
+    return m;
+  }
+  const closeSheet = () => { const m = $('ccBuySheet'); if (m) m.classList.remove('open'); };
+
+  const T = { cardId: null, txId: null, months: 0 };
+  function current() {
+    const card = findCard(T.cardId);
+    const tx = card && (card.transactions || []).find(x => x.id === T.txId);
+    return tx ? { card, tx } : null;
+  }
+
+  function planPreview() {
+    const cur = current(), out = $('ccBuyPlan');
+    if (!cur || !out) return;
+    const fee = Math.max(0, Number($('ccBuyFee').value) || 0);
+    const total = r2(absAmt(cur.tx) * (1 + fee / 100));
+    out.innerHTML = T.months ? `<b>${money(total / T.months)} ${symOf(cur.card)} في الشهر</b>${fee ? ' · الرسوم ' + money(total - absAmt(cur.tx)) : ''}` : '';
+  }
+
+  function sheetHtml() {
+    const cur = current();
+    if (!cur) return closeSheet();
+    const { card, tx } = cur, sym = symOf(card);
+    const d = window.ccPurchaseDue(card, String(tx.date).slice(0, 10));
+    const plan = planOf(card, tx);
+    $('ccBuyTitle').textContent = tx.name || 'عملية';
+    let planBox = '';
+    if (plan) planBox = `<div class="ccb-box" style="background:var(--card2);border-radius:12px;padding:10px;font-size:13px">متقسطة على ${plan.totalMonths} شهور · ${money(plan.monthlyPayment)} ${sym} في الشهر</div>${tx.planId === plan.id && !Number(plan.paidMonths) ? '<button class="act" data-s="unplan">إلغاء التقسيط</button>' : ''}`;
+    else if (tx.type === 'purchase' && !tx.installment) planBox = `<div><label>قسّطها (بعد ما تطلبه من البنك)</label><div class="ccb-chips">${[3, 6, 12].map(n => `<button class="${T.months === n ? 'on' : ''}" data-s="months" data-v="${n}">${n} شهور</button>`).join('')}</div>
+      <input id="ccBuyFee" type="number" inputmode="decimal" placeholder="رسوم البنك الإجمالية % (لو فيه)" style="margin:8px 0">
+      <div id="ccBuyPlan" style="font-size:13px;margin-bottom:8px"></div>
+      <button class="act pri" data-s="plan">سجّلها كقسط</button></div>`;
+    $('ccBuyBody').innerHTML = `
+      <div style="font-size:13px;line-height:1.9"><b style="font-size:20px">${money(absAmt(tx))} ${sym}</b><br>${dayText(String(tx.date).slice(0, 10))} · ${esc(cardName(card))}${plan ? '' : '<br>تدفعها ' + dayText(d.dueDate)}</div>
+      ${planBox}
+      <button class="act${tx.refundWait ? ' on' : ''}" data-s="refund">${tx.refundWait ? '✓ مستني استرجاع (دوس للإلغاء)' : 'مستني استرجاع'}</button>
+      <div><label>على حد تاني؟</label><div class="two" style="grid-template-columns:2fr 1fr"><input id="ccBuyPerson" value="${esc(tx.person || '')}" placeholder="اسمه"><button class="act" data-s="person">حفظ</button></div></div>
+      ${tx.person ? `<button class="act${tx.personPaid ? ' on' : ''}" data-s="received">${tx.personPaid ? '✓ استلمت الفلوس' : 'استلمت الفلوس'}</button>` : ''}
+      <div class="two"><button class="act" data-s="edit">تعديل</button><button class="act danger" data-s="delete">حذف</button></div>`;
+  }
+
+  function openTx(cardId, txId) {
+    Object.assign(T, { cardId, txId, months: 0 });
+    ensureSheet().classList.add('open');
+    sheetHtml();
+  }
+
+  function persist() {
+    window.saveCreditCards();
+    sheetHtml();
+  }
+
+  function refreshInstallments() {
+    saveInstallments();
+    if (typeof renderInstallments === 'function') renderInstallments();
+    if (typeof updateMenuCounts === 'function') updateMenuCounts();
+  }
+
+  function onSheetInput(e) {
+    if (e.target.id === 'ccBuyFee') planPreview();
+  }
+
+  function onSheetClick(e) {
+    if (e.target === e.currentTarget) return closeSheet();
+    const b = e.target.closest('[data-s]');
+    if (!b) return;
+    const act = b.dataset.s;
+    const cur = current();
+    if (!cur) return closeSheet();
+    const { card, tx } = cur;
+    if (act === 'months') {
+      T.months = Number(b.dataset.v);
+      b.parentNode.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+      planPreview();
+    } else if (act === 'plan') {
+      if (!T.months) return toast('اختار عدد الشهور', 'error');
+      const fee = Math.max(0, Number($('ccBuyFee').value) || 0);
+      const total = r2(absAmt(tx) * (1 + fee / 100));
+      const now = new Date();
+      const id = 'inst_cc_' + Date.now();
+      insts().push({
+        id, name: `💳 ${tx.name} (${cardName(card)})`, totalAmount: total, monthlyPayment: total / T.months, totalMonths: T.months,
+        currency: card.currency, day: card.dueDay || 15, cat: tx.category || tx.cat || 'أخرى', paidMonths: 0,
+        startMonth: monthKey(now.getFullYear(), now.getMonth()), lastPaidMonth: null, provider: 'bank', store: tx.name, linkedCardId: card.id, fees: r2(total - absAmt(tx))
+      });
+      tx.planId = id;
+      refreshInstallments();
+      persist();
+      toast('اتسجلت قسط على ' + T.months + ' شهور', 'success');
+    } else if (act === 'unplan') {
+      const at = insts().findIndex(i => i.id === tx.planId);
+      if (at >= 0) insts().splice(at, 1);
+      delete tx.planId;
+      T.months = 0;
+      refreshInstallments();
+      persist();
+    } else if (act === 'refund') {
+      tx.refundWait = !tx.refundWait;
+      persist();
+    } else if (act === 'person') {
+      const name = $('ccBuyPerson').value.trim();
+      if (name !== (tx.person || '')) tx.personPaid = false;
+      tx.person = name;
+      persist();
+      toast(name ? 'اتسجلت على ' + name : 'اتشالت', 'success');
+    } else if (act === 'received') {
+      tx.personPaid = !tx.personPaid;
+      persist();
+    } else if (act === 'edit') {
+      closeSheet();
+      window.ccEditTx(card.id, tx.id);
+    } else if (act === 'delete') {
+      closeSheet();
+      window.ccDeleteTx(card.id, tx.id);
+    }
+  }
+
+  function extras(cardId) {
+    const card = findCard(cardId);
+    if (!card) return;
+    Object.assign(T, { cardId, txId: null });
+    const m = ensureSheet();
+    $('ccBuyTitle').textContent = cardName(card);
+    const type = card.rewardType || 'none';
+    $('ccBuyBody').innerHTML = `
+      <div><label>الكارت بينتهي</label><input id="ccxExpiry" type="month" value="${esc(card.expiry || '')}"></div>
+      <div><label>الرسوم السنوية (${symOf(card)})</label><input id="ccxFee" type="number" inputmode="decimal" value="${esc(card.annualFee || '')}"></div>
+      <div><label>المكافأة</label><select id="ccxType"><option value="none" ${type === 'none' ? 'selected' : ''}>مفيش</option><option value="cashback_pct" ${type === 'cashback_pct' ? 'selected' : ''}>كاش باك %</option><option value="points" ${type === 'points' ? 'selected' : ''}>نقاط</option></select></div>
+      <div><label>النسبة % أو عدد النقط لكل 1 ${symOf(card)}</label><input id="ccxRate" type="number" inputmode="decimal" value="${esc(card.rewardRate || '')}"></div>
+      <div><label>قيمة كل 1000 نقطة (${symOf(card)}) لو نقاط</label><input id="ccxPoint" type="number" inputmode="decimal" value="${esc(card.pointValue || '')}"></div>
+      <button class="act pri" data-s="saveExtras">حفظ</button>`;
+    m.classList.add('open');
+  }
+
+  function saveExtras() {
+    const card = findCard(T.cardId);
+    if (!card) return;
+    card.expiry = $('ccxExpiry').value;
+    card.annualFee = Math.max(0, Number($('ccxFee').value) || 0);
+    card.rewardType = $('ccxType').value;
+    card.rewardRate = Math.max(0, Number($('ccxRate').value) || 0);
+    card.pointValue = Math.max(0, Number($('ccxPoint').value) || 0);
+    window.saveCreditCards();
+    closeSheet();
+    toast('اتحفظ', 'success');
+  }
+
+  function calendar() {
+    const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15) + 'Z';
+    const text = s => String(s).replace(/[\\;,]/g, m => '\\' + m);
+    const compact = s => s.replace(/-/g, '');
+    const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//msarifyi//cards//AR', 'CALSCALE:GREGORIAN'];
+    cards().forEach(card => {
+      const start = window.ccPurchaseDue(card, addMonthsIso(todayIso(), -1)).dueDate;
+      const first = start >= todayIso() ? start : window.ccPurchaseDue(card, todayIso()).dueDate;
+      const day = Number(card.dueDay) || 25;
+      const rule = day >= 31 ? 'BYMONTHDAY=-1' : day >= 29 ? 'BYMONTHDAY=' + Array.from({ length: day - 27 }, (_, i) => 28 + i).join(',') + ';BYSETPOS=-1' : 'BYMONTHDAY=' + day;
+      const next = new Date(dateOf(first));
+      next.setDate(next.getDate() + 1);
+      lines.push('BEGIN:VEVENT', 'UID:msarifyi-due-' + card.id, 'DTSTAMP:' + stamp, 'DTSTART;VALUE=DATE:' + compact(first), 'DTEND;VALUE=DATE:' + compact(isoOf(next)),
+        'RRULE:FREQ=MONTHLY;COUNT=12;' + rule, 'SUMMARY:' + text('سداد بطاقة ' + cardName(card)),
+        'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + text('سداد بطاقة ' + cardName(card)), 'TRIGGER:-P3D', 'END:VALARM', 'END:VEVENT');
+    });
+    lines.push('END:VCALENDAR');
+    const url = URL.createObjectURL(new Blob([lines.join('\r\n')], { type: 'text/calendar;charset=utf-8' }));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = 'card-due-dates.ics';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  }
+
+  function onClick(e) {
+    const b = e.target.closest('[data-a]');
+    if (!b) return;
+    const { a, v, id } = b.dataset;
+    const scroller = b.closest('.sheet');
+    if (a === 'view') { S.view = v; S.filter = 'all'; S.q = ''; S.sim = ''; render(); if (scroller) scroller.scrollTop = 0; }
+    else if (a === 'card') { if (S.sel === id) window.openCardDetail(id); else { S.sel = id; render(); } }
+    else if (a === 'cardBuys') { S.view = 'buys'; S.filter = cards().length > 1 ? 'card:' + id : 'all'; S.q = ''; S.sim = ''; render(); if (scroller) scroller.scrollTop = 0; }
+    else if (a === 'detail') window.openCardDetail(id);
+    else if (a === 'buy') { window.__lastViewedCardId = null; window.openCardPurchaseModal(id); }
+    else if (a === 'pay') { window.__lastViewedCardId = null; window.openCardPaymentModal(id); }
+    else if (a === 'extras') extras(id);
+    else if (a === 'ics') calendar();
+    else if (a === 'monthly') { S.monthly = Number(v); render(); }
+    else if (a === 'filter') { S.filter = v; S.allPaid = false; render(); }
+    else if (a === 'sim') { S.sim = v; render(); }
+    else if (a === 'allPaid') { S.allPaid = true; refreshList(); }
+    else if (a === 'tx') openTx(id, b.dataset.tx);
+    else if (a === 'dupOk' || a === 'dupReview') {
+      const group = duplicate();
+      if (!group) return;
+      group.forEach(p => { if (a === 'dupOk') p.t.dupOk = true; else p.t.review = true; });
+      window.saveCreditCards();
+    }
+  }
+
+  function onInput(e) {
+    const kind = e.target.dataset.i;
+    if (kind === 'q') { S.q = e.target.value; refreshList(); }
+    else if (kind === 'sim') { S.sim = e.target.value; refreshList(); }
+    else if (kind === 'monthly') {
+      S.monthly = Number(e.target.value) || 0;
+      const out = $('ccbPlan');
+      if (out) out.innerHTML = planResult(cards().map(cardState));
+    }
+  }
+
+  const root = $('creditCardsList'), modal = $('creditCardsModal');
+  root.addEventListener('click', onClick);
+  root.addEventListener('input', onInput);
+  document.addEventListener('click', e => { if (e.target.closest('#ccBuySheet [data-s="saveExtras"]')) saveExtras(); });
+  new MutationObserver(() => { if (!modal.classList.contains('open')) Object.assign(S, { view: 'cards', filter: 'all', q: '', sim: '', allPaid: false }); }).observe(modal, { attributes: true, attributeFilter: ['class'] });
+  const save = window.saveCreditCards;
+  let queued = false;
+  window.saveCreditCards = function () {
+    save.apply(this, arguments);
+    if (queued || !modal.classList.contains('open')) return;
+    queued = true;
+    setTimeout(() => { queued = false; render(); }, 0);
+  };
+  window.renderCreditCards = render;
 })();
 </script>
 </body>
