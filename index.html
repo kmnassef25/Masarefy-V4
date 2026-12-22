@@ -3907,6 +3907,8 @@ button, .menu-row, .tx-card {
 
     <div class="ms-sms" id="msSms">
       <button type="button" class="ms-sms-open" id="msSmsOpenBtn" onclick="msSmsPaste()"><svg class="ic" aria-hidden="true"><use href="#ti-clipboard"/></svg><span><b>الصق رسالة البنك</b><small>بتتقرا من الحافظة وتتملي لوحدها</small></span></button>
+      <button type="button" class="ms-sms-link" id="msSmsLink" onclick="msSmsHelp()">خلي رسايل الآيفون تتجمع لوحدها</button>
+      <div class="ms-sms-help" id="msSmsHelp" style="display:none"><b>الإعداد مرة واحدة</b><ol><li>افتح <b dir="ltr">Shortcuts</b> ثم <b dir="ltr">Automation</b> ثم <b dir="ltr">+</b> ثم <b dir="ltr">Message</b></li><li>في <b dir="ltr">Message Contains</b> اكتب <b dir="ltr">SR</b></li><li>اختار <b dir="ltr">Run Immediately</b> ثم <b dir="ltr">New Blank Automation</b></li><li>ضيف <b dir="ltr">If</b>: محتوى الرسالة يحتوي على <b>رمز</b>، وجواه <b dir="ltr">Stop This Shortcut</b></li><li>ضيف <b dir="ltr">Text</b>: سطر أوله <b dir="ltr">@@</b> وبعده <b dir="ltr">Current Date</b> بصيغة <b dir="ltr">ISO 8601</b> مع الوقت. السطر التاني <b dir="ltr">Shortcut Input</b> واختار <b dir="ltr">Content</b></li><li>ضيف <b dir="ltr">Append to Text File</b> باسم <b dir="ltr">msarifyi.txt</b> وشغّل <b dir="ltr">Make New Line</b></li><li>ضيف <b dir="ltr">Get File</b> لنفس الملف، واقفل <b dir="ltr">Show Document Picker</b></li><li>ضيف <b dir="ltr">Get Text from Input</b> ثم <b dir="ltr">Copy to Clipboard</b></li><li>كرر نفس الخطوات مرة تانية بكلمة <b dir="ltr">SAR</b> (رسايل تابي وتمارا)</li></ol><p>بعدها افتح التطبيق واضغط "الصق رسالة البنك" ثم <b dir="ltr">Paste</b>. هياخد الجديد بس.</p><label class="ms-sms-file">أو استورد من ملف الرسايل<input type="file" accept=".txt,text/plain" onchange="msSmsFile(this)" hidden></label></div>
       <div class="ms-sms-box" id="msSmsBox" style="display:none">
         <textarea id="msSmsText" rows="3" placeholder="الصق رسالة البنك هنا. لو أكتر من رسالة، افصل بينهم بسطر فاضي" oninput="msSmsParse()" aria-label="رسالة البنك"></textarea>
         <div class="ms-sms-bar"><span class="ms-sms-info" id="msSmsInfo"></span><button type="button" class="ms-sms-act" onclick="msSmsPaste()">لصق</button><button type="button" class="ms-sms-act" onclick="msSmsClear()">مسح</button></div>
@@ -30032,9 +30034,18 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
     };
   }
 
+  const rejected = s => {
+    const x = String(s || '');
+    if (/رمز\s*(التحقق|التفعيل|المؤقت|السري|الدخول|ال[أا]مان|الت[أا]كيد)|لا\s*تشارك|\bOTP\b|verification code|one[- ]?time|كلمة\s*(المرور|السر)/i.test(x)) return 'code';
+    return /مرفوض|تم\s*رفض|\bdeclined\b|رصيد\s*غير\s*كاف|عدم\s*كفاية/i.test(x) ? 'declined' : '';
+  };
+  const REJECT_LBL = { code: 'دي رسالة رمز تحقق، مش عملية', declined: 'العملية دي مرفوضة، مش هتتسجل' };
+
   function parseNbeSms(raw, now) {
     now = now || new Date();
     const t = norm(raw).replace(/\s+/g, ' ').trim();
+    const bad = rejected(raw);
+    if (bad) return { ok: false, reason: bad };
     return parseNbeCredit(t, now) || parseBankSms(raw, now);
   }
   window.parseNbeSms = parseNbeSms;
@@ -30160,6 +30171,8 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
     const hasCard = !!(C && C.p && !B), hasList = !!B;
     const set = (id, show) => { const e = $(id); if (e) e.style.display = show ? '' : 'none'; };
     set('msSmsOpenBtn', !(boxOpen || hasCard || hasList));
+    set('msSmsLink', !(hasCard || hasList));
+    if (hasCard || hasList) set('msSmsHelp', false);
     set('msSmsBox', boxOpen); set('msSmsCard', hasCard); set('msSmsList', hasList);
     mode('ms-sms-on', hasCard); mode('ms-sms-batch', hasList);
     if (!hasCard) { mode('ms-sms-edit', false); mode('ms-sms-needw', false); }
@@ -30170,6 +30183,7 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
     const b = $('msSaveBtn'); if (!b) return;
     if (B) {
       const live = B.rows.filter(r => !r.dup), ready = live.filter(rowReady).length;
+      if (B.inbox && !live.length) { b.textContent = 'تمام، متسجلش حاجة'; setOff(false); return; }
       b.textContent = !live.length ? 'كلها متسجلة قبل كده' : ready === live.length ? 'حفظ الكل (' + live.length + ')' : 'حفظ الكل (' + ready + ' من ' + live.length + ' جاهزة)';
       setOff(!live.length || ready !== live.length); return;
     }
@@ -30237,7 +30251,7 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
       '<div class="ms-sc-top"><div class="ms-sc-ico">' + esc(ico) + '</div><div class="ms-sc-mid"><div class="ms-sc-mer" dir="auto">' + esc(pl.name || KIND_LBL[p.kind] || '') + '</div><div class="ms-sc-sub">' + esc(sub) + '</div></div>' +
       '<div class="ms-sc-amt ms-money">' + esc(fmt(p.amount)) + ' ' + esc(sym(p.ccy)) + (sar != null ? '<small>≈ ' + esc(fmt(sar)) + ' ' + esc(sym('SAR')) + '</small>' : '') + '</div></div>' +
       '<div class="ms-sc-meta">' + chips.map(c => '<span class="ms-sms-tag' + (c.warn ? ' warn' : '') + '">' + esc(c.t) + '</span>').join('') + '</div>' +
-      '<div class="ms-sc-links"><button type="button" onclick="msSmsBox(!document.getElementById(\'msSmsBox\').offsetParent)">عرض الرسالة</button><button type="button" id="msSmsEditLnk" onclick="msSmsEdit()">تعديل التفاصيل</button><button type="button" onclick="msSmsClear()">مسح</button></div>';
+      '<div class="ms-sc-links"><button type="button" onclick="msSmsBox(!document.getElementById(\'msSmsBox\').offsetParent)">عرض الرسالة</button><button type="button" id="msSmsEditLnk" onclick="msSmsEdit()">تعديل التفاصيل</button><button type="button" onclick="msSmsClear()">مسح</button>' + skipLink() + '</div>';
   }
   const daysApart = (x, y) => Math.abs(new Date(x + 'T00:00:00') - new Date(y + 'T00:00:00')) / 86400000;
   const ledger = () => TXS().map(t => ({ t, account: t.account, card: null }))
@@ -30285,11 +30299,11 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
       (m.row || isDup(p.key) ? 'الدفعة دي متسجلة قبل كده' : 'قسط ' + (inst.paidMonths + 1) + ' من ' + inst.totalMonths) + '</div></div>' +
       '<div class="ms-sc-amt ms-money">' + esc(fmt(p.amount)) + ' ' + esc(sym(p.ccy)) + '</div></div>' +
       '<div class="ms-sc-meta"><span class="ms-sms-tag">' + esc(dLabel(p.date, p.time)) + '</span></div>' + chips +
-      '<div class="ms-sc-links"><button type="button" onclick="msSmsBox(!document.getElementById(\'msSmsBox\').offsetParent)">عرض الرسالة</button><button type="button" onclick="msSmsClear()">مسح</button></div>';
+      '<div class="ms-sc-links"><button type="button" onclick="msSmsBox(!document.getElementById(\'msSmsBox\').offsetParent)">عرض الرسالة</button><button type="button" onclick="msSmsClear()">مسح</button>' + skipLink() + '</div>';
   }
   window.msSmsPick = function (k) { C.pick = k; bnplCard(); };
   function saveBnplPayment() {
-    const p = C.p, m = C.match, inst = m.list[C.pick];
+    const p = C.p, m = C.match, inst = m.list[C.pick], inbox = C.inbox;
     if (isDup(p.key)) { showAlert('الرسالة دي متسجلة قبل كده', 'error'); return false; }
     if (m.row) {
       const paid = (inst.payments || []).find(x => x.date === m.row.t.date);
@@ -30312,6 +30326,7 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
     renderInstallments();
     renderAll();
     toast(m.row ? 'الدفعة كانت متسجلة ومتحسبتش تاني' : 'اتسجلت دفعة ' + inst.name, 'success');
+    if (inbox) advance([inbox], 1);
     return false;
   }
   window.msSmsFirstPaid = function (on) { C.firstPaid = on; instCard(); refresh(); };
@@ -30328,7 +30343,7 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
       '<div class="ms-sb-lbl" style="margin-top:12px">هتقسمها على كام شهر؟</div><div class="ms-sb-chips" style="padding-bottom:0">' + chips + '</div>' +
       (p.pay ? '' : '<div class="ms-sb-lbl" style="margin-top:12px">الدفعة الأولى اتخصمت؟</div><div class="ms-sb-chips" style="padding-bottom:0">' +
         [[true, 'أيوه'], [false, 'لسه']].map(o => '<button type="button" class="ms-sb-chip' + (C.firstPaid === o[0] ? ' on' : '') + '" onclick="msSmsFirstPaid(' + o[0] + ')">' + o[1] + '</button>').join('') + '</div>') +
-      '<div class="ms-sc-links"><button type="button" onclick="msSmsBox(!document.getElementById(\'msSmsBox\').offsetParent)">عرض الرسالة</button><button type="button" onclick="msSmsClear()">مسح</button></div>';
+      '<div class="ms-sc-links"><button type="button" onclick="msSmsBox(!document.getElementById(\'msSmsBox\').offsetParent)">عرض الرسالة</button><button type="button" onclick="msSmsClear()">مسح</button>' + skipLink() + '</div>';
   }
   window.msSmsMonths = function (n) {
     if (!C || !C.p || C.p.kind !== 'installment') return;
@@ -30364,7 +30379,7 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
       if (C.sug && window.selECat === C.sug.cat) C.catOk = true;
       else { showAlert('اختار الفئة الأول', 'error'); return false; }
     }
-    const cat = window.selECat, k = mk(p.merchant), now = new Date(), months = C.months;
+    const cat = window.selECat, k = mk(p.merchant), now = new Date(), months = C.months, inbox = C.inbox;
     if (k) { const r = catRules(); if (r[k] !== cat) { r[k] = cat; window.msStore.setRaw(CAT_KEY, JSON.stringify(r)); } }
     const earlier = earlierPayment(p, months);
     const wallet = earlier ? earlier.account : payWallet(p);
@@ -30389,6 +30404,7 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
     if (typeof updateMenuCounts === 'function') updateMenuCounts();
     renderAll();
     toast('اتسجل قسط ' + p.merchant + ' على ' + months + ' دفعات', 'success');
+    if (inbox) advance([inbox], 1);
     return false;
   }
   window.msSmsEdit = function () {
@@ -30423,7 +30439,8 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
     let h = '<div class="ms-sb-head"><b>' + n + ' رسائل لقيتها</b>' + (B.skipped ? '<span class="ms-sb-skip">' + B.skipped + ' مفهمتهاش</span>' : '') + '<button type="button" onclick="msSmsClear()">مسح</button></div><div class="ms-sb-list">';
     B.rows.forEach((r, i) => {
       const p = r.p, pl = r.pl, sg = pl.sg;
-      const pill = r.dup ? '<span class="ms-sb-pill off">متسجلة قبل كده</span>'
+      const pill = r.skip ? '<span class="ms-sb-pill off">مش هتتسجل</span>'
+        : r.dup ? '<span class="ms-sb-pill off">متسجلة قبل كده</span>'
         : pl.type === 'transfer' ? '<span class="ms-sb-pill off">تحويل بين محفظتيك</span>'
         : r.catOk ? '<span class="ms-sb-pill ok">' + esc(r.cat) + '</span>'
         : sg ? '<span class="ms-sb-pill sug">' + esc(sg.cat) + '</span>' : '<span class="ms-sb-pill need">اختار الفئة</span>';
@@ -30433,6 +30450,7 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
         '<div class="ms-sb-mid"><div class="ms-sb-mer" dir="auto">' + esc(pl.name || KIND_LBL[p.kind] || '') + '</div><div class="ms-sb-sub"><span class="ms-money">' + esc(fmt(p.amount)) + ' ' + esc(sym(p.ccy)) + '</span> · ' + esc(sub) + ' · ' + esc(dLabel(p.date)) + '</div></div>' + pill + '</div>';
       if (B.open === i && !r.dup) {
         if (pl.type !== 'transfer') h += '<div class="ms-sb-chips">' + catList(pl.type).map((c, j) => '<button type="button" class="ms-sb-chip' + (r.cat === c.name ? ' on' : '') + '" onclick="msSmsRowCat(' + i + ',' + j + ')">' + esc(c.ico) + ' ' + esc(c.name) + '</button>').join('') + '</div>';
+        if (B.inbox) h += '<div class="ms-sb-chips"><button type="button" class="ms-sb-chip" onclick="msSmsRowSkip(' + i + ')">🚫 متسجلهاش</button></div>';
         if (!pl.walletOk) h += '<div class="ms-sb-lbl">' + (p.last4 ? 'محفظة ••' + esc(p.last4) : 'المحفظة') + '</div><div class="ms-sb-chips">' + walletList().map((w, k) => '<button type="button" class="ms-sb-chip' + (r.acc === w.id ? ' on' : '') + '" onclick="msSmsRowAcc(' + i + ',' + k + ')">' + esc(w.name) + '</button>').join('') + '</div>';
       }
       h += '</div>';
@@ -30442,10 +30460,16 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
   }
   // tap a row: a dashed suggestion is confirmed by the tap, anything else opens the choices
   window.msSmsRowTap = function (i) {
-    if (!B) return; const r = B.rows[i]; if (!r || r.dup) return;
+    if (!B) return; const r = B.rows[i]; if (!r) return;
+    if (r.skip) { r.skip = false; r.dup = false; list(); return; }
+    if (r.dup) return;
     if (r.pl.type !== 'transfer' && !r.catOk && r.pl.sg) { r.cat = r.pl.sg.cat; r.catOk = true; B.open = !r.pl.walletOk && !r.acc ? i : -1; }
     else B.open = B.open === i ? -1 : i;
     list();
+  };
+  window.msSmsRowSkip = function (i) {
+    if (!B) return; const r = B.rows[i]; if (!r) return;
+    r.skip = true; r.dup = true; B.open = -1; list();
   };
   window.msSmsRowCat = function (i, j) {
     if (!B) return; const r = B.rows[i]; const c = catList(r.pl.type)[j]; if (!c) return;
@@ -30473,7 +30497,8 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
   }
   function saveBatch() {
     const rows = B.rows.filter(r => !r.dup && !r.done);
-    if (!rows.length) return false;
+    const inbox = B.inbox;
+    if (!rows.length) { if (inbox) { const ids = B.rows.map(r => r.id); B = null; advance(ids, 0); } return false; }
     if (!rows.every(rowReady)) { showAlert('كمّل الفئة أو المحفظة في الصفوف اللي لسه مش جاهزة', 'error'); return false; }
     B.running = true;
     let saved = 0, stuck = null;
@@ -30487,18 +30512,133 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
       r.done = true; saved++;
     }
     B.running = false;
-    if (stuck) { const left = B; B = null; C = { p: stuck.p, catOk: true, sug: stuck.pl.sg, cardId: null, walletOk: true, plan: stuck.pl }; window.__smsCtx = C; boxOpen = false; view(); refresh(); showAlert('اتحفظ ' + saved + ' من ' + left.rows.length + '. كمّل الباقي', 'error'); return false; }
+    if (stuck) { const left = B; B = null; C = { p: stuck.p, catOk: true, sug: stuck.pl.sg, cardId: null, walletOk: true, plan: stuck.pl }; window.__smsCtx = C;
+      if (inbox) { const ids = left.rows.filter(r => r.done || r.dup).map(r => r.id); markSeen(ids); Q.items = Q.items.filter(x => !ids.includes(x.id)); Q.saved += saved; C.inbox = stuck.id; } boxOpen = false; view(); refresh(); showAlert('اتحفظ ' + saved + ' من ' + left.rows.length + '. كمّل الباقي', 'error'); return false; }
+    const ids = inbox ? B.rows.map(r => r.id) : [];
     B = null;
     toast('اتحفظت ' + saved + ' حركات', 'success');
+    if (inbox) { advance(ids, saved); return false; }
     return true;
   }
 
+  function present(p, keepCard) {
+    C = { p, catOk: false, sug: null, cardId: keepCard, walletOk: true, plan: null };
+    window.__smsCtx = C; B = null; boxOpen = false;
+    $('msSmsInfo').textContent = '';
+    const match = p.bnpl ? bnplMatch(p) : null;
+    if (match) { p.kind = 'bnplpay'; C.match = match; C.pick = 0; }
+  }
+  function render(p, keepCard) {
+    if (p.kind === 'installment') fillInstallment(p);
+    else if (p.kind === 'bnplpay') { bnplCard(); mode('ms-sms-needw', false); }
+    else fill(p, plan(p, keepCard));
+    view(); refresh();
+  }
+
+  const SEEN_KEY = 'msarifyi_sms_seen';
+  const isInbox = raw => /^[ \t]*@@/m.test(raw);
+  let Q = null;
+  const hashOf = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33 ^ s.charCodeAt(i)) >>> 0; return h.toString(36) + '.' + s.length; };
+  const seenList = () => { const v = window.msStore.getJSON(SEEN_KEY, '[]'); return Array.isArray(v) ? v : []; };
+  const markSeen = ids => { if (ids.length) window.msStore.setRaw(SEEN_KEY, JSON.stringify([...new Set(seenList().concat(ids))].slice(-5000))); };
+
+  function readInbox(raw) {
+    const cut = raw.split(/^[ \t]*@@(.*)$/m), seen = new Set(seenList()), keys = new Set();
+    const items = [], unread = [], done = []; let cardpay = 0;
+    for (let k = 1; k < cut.length; k += 2) {
+      const stamp = cut[k].trim(), text = cut[k + 1].trim();
+      if (!text) continue;
+      const id = hashOf(stamp + '|' + text);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const at = new Date(stamp), dated = !isNaN(at);
+      const p = window.parseNbeSms(text, dated ? at : new Date());
+      if (p.reason === 'code' || p.reason === 'declined') { done.push(id); continue; }
+      if (p.reason === 'cardpay') { cardpay++; done.push(id); continue; }
+      if (!p.ok || !SUPPORTED[p.ccy]) { unread.push({ id, text }); continue; }
+      if (isDup(p.key) || keys.has(p.key)) { done.push(id); continue; }
+      keys.add(p.key);
+      if (dated) { p.dateGuess = false; p.timeGuess = false; }
+      items.push({ id, p });
+    }
+    return { items, unread, done, cardpay };
+  }
+
+  const single = p => p.kind === 'installment' || !!(p.bnpl && bnplMatch(p));
+  function nextInbox() {
+    const head = Q.items[0];
+    let n = 0;
+    while (n < Q.items.length && !single(Q.items[n].p)) n++;
+    if (!single(head.p) && n > 1) {
+      C = null; window.__smsCtx = null; boxOpen = false;
+      B = { rows: Q.items.slice(0, n).map(x => ({ id: x.id, p: x.p, pl: plan(x.p, null), cat: '', catOk: false, acc: '', dup: false, done: false, skip: false })), open: -1, skipped: 0, running: false, inbox: true };
+      $('msSmsInfo').textContent = '';
+      view(); list();
+      return;
+    }
+    const p = Object.assign({}, head.p);
+    present(p, null);
+    C.inbox = head.id;
+    render(p, null);
+  }
+  function advance(ids, saved) {
+    markSeen(ids);
+    if (!Q) return;
+    Q.items = Q.items.filter(x => !ids.includes(x.id));
+    Q.saved += saved;
+    const q = Q;
+    setTimeout(() => {
+      if (Q !== q) return;
+      if (!q.items.length) { Q = null; if ($('modal').classList.contains('open')) closeModal(); toast('خلصت الرسايل · اتسجل ' + q.saved, 'success'); return; }
+      q.opening = true; window.openModal(); q.opening = false;
+      nextInbox();
+    }, 60);
+  }
+  function startInbox(raw) {
+    const r = readInbox(raw);
+    markSeen(r.done);
+    const box = $('msSmsText'); if (box) box.value = '';
+    if (r.cardpay) toast('فيه رسالة سداد بطاقة، سجلها من شاشة البطاقة');
+    if (!r.items.length) {
+      Q = null; C = null; window.__smsCtx = null; B = null; boxOpen = true; view(); normalLabel();
+      if (r.unread.length) { if (box) box.value = r.unread.map(x => x.text).join('\n\n'); markSeen(r.unread.map(x => x.id)); }
+      $('msSmsInfo').textContent = r.unread.length ? 'دي رسايل مفهمتهاش' : 'مفيش رسايل جديدة';
+      return;
+    }
+    if (r.unread.length) toast('فيه رسايل مفهمتهاش (' + r.unread.length + '). الصق تاني بعد ما تخلص عشان تشوفها');
+    Q = { items: r.items, saved: 0, opening: false };
+    nextInbox();
+  }
+  const skipLink = () => (C && C.inbox && Q ? '<button type="button" onclick="msSmsSkip()">متسجلهاش' + (Q.items.length > 1 ? ' (فاضل ' + Q.items.length + ')' : '') + '</button>' : '');
+  window.msSmsSkip = function () {
+    if (!C || !C.inbox) return;
+    const id = C.inbox;
+    C = null; window.__smsCtx = null;
+    advance([id], 0);
+  };
+  window.msSmsFile = async function (input) {
+    const file = input.files && input.files[0];
+    if (!file) return;
+    const text = await file.text();
+    input.value = '';
+    $('msSmsHelp').style.display = 'none';
+    if (isInbox(text)) { startInbox(text); return; }
+    window.msSmsBox(true);
+    $('msSmsInfo').textContent = 'الملف ده مش ملف الرسايل';
+  };
+  window.msSmsHelp = function () {
+    const h = $('msSmsHelp');
+    h.style.display = h.style.display === 'none' ? '' : 'none';
+  };
+
   window.msSmsParse = function () {
-    const raw = ($('msSmsText') || {}).value || '';
+    const all = ($('msSmsText') || {}).value || '';
     const info = $('msSmsInfo'); if (!info) return;
+    if (isInbox(all)) { startInbox(all); return; }
+    const raw = all.split(/\r?\n\s*\n+/).filter(x => !rejected(x)).join('\n\n');
     const keepCard = C && C.cardId ? C.cardId : null;
     const fail = msg => { C = keepCard ? { p: null, catOk: false, sug: null, cardId: keepCard } : null; window.__smsCtx = C; B = null; info.textContent = msg; view(); normalLabel(); };
-    if (!raw.trim()) { fail(''); return; }
+    if (!raw.trim()) { fail(REJECT_LBL[rejected(all)] || ''); return; }
     const whole = window.parseNbeSms(raw);
     if (whole.reason === 'manybnpl') { fail('الصق طلب تقسيط واحد في المرة'); return; }
     const many = whole.ok && whole.kind === 'installment' ? null : parseMany(raw);
@@ -30507,19 +30647,14 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
     const p = whole;
     if (!p.ok) { fail(p.reason === 'cardpay' ? 'دي رسالة سداد بطاقة، مش مصروف. سجّلها من شاشة البطاقة' : (raw.trim().length > 25 ? 'مش فاهم الرسالة دي. الصق النص كامل' : '')); return; }
     if (!SUPPORTED[p.ccy]) { fail('العملة ' + p.ccy + ' مش مدعومة في التطبيق'); return; }
-    C = { p, catOk: false, sug: null, cardId: keepCard, walletOk: true, plan: null };
-    window.__smsCtx = C;
-    info.textContent = ''; boxOpen = false;
-    const match = p.bnpl ? bnplMatch(p) : null;
-    if (p.kind === 'installment') fillInstallment(p);
-    else if (match) { p.kind = 'bnplpay'; C.match = match; C.pick = 0; bnplCard(); mode('ms-sms-needw', false); }
-    else fill(p, plan(p, keepCard));
-    view(); refresh();
+    present(p, keepCard);
+    render(p, keepCard);
   };
   window.msSmsPaste = async function () {
     const info = $('msSmsInfo');
     try {
       const t = await navigator.clipboard.readText();
+      if (t && isInbox(t)) { startInbox(t); return; }
       if (t && t.trim()) { $('msSmsText').value = t; window.msSmsParse(); if (!(C && C.p) && !B) window.msSmsBox(true); return; }
       window.msSmsBox(true); if (info) info.textContent = 'الحافظة فاضية';
     } catch (e) { window.msSmsBox(true); if (info) info.textContent = 'الجهاز مسمحش بالقراءة من الحافظة. الصق في المربع بإيدك'; }
@@ -30534,6 +30669,8 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
   // called by the original openModal / editTx / editSav and after a save
   window.msSmsReset = function (editing) {
     if (B && B.running) return;
+    if (Q && !Q.opening) Q = null;
+    if ($('msSmsHelp')) $('msSmsHelp').style.display = 'none';
     C = null; window.__smsCtx = null; B = null; boxOpen = false;
     const row = $('msSms'); if (!row) return;
     row.style.display = editing ? 'none' : '';
@@ -30609,6 +30746,7 @@ body.light .sheet,body.light .settings-sheet{box-shadow:0 -12px 40px -8px rgba(0
           if (typeof saveAccounts === 'function') saveAccounts();
         }
       }
+      if (c.inbox) advance([c.inbox], 1);
       if (c.cardId) setTimeout(() => { if (typeof window.openCardDetail === 'function') window.openCardDetail(c.cardId); }, 0);
     } catch (e) { /* ignore */ }
   };
@@ -31444,6 +31582,11 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:none;}
 .ms-sms{margin:0 0 12px;}
 .ms-sms-open{width:100%;display:flex;align-items:center;gap:12px;padding:13px 14px;border-radius:14px;border:1px solid var(--accent);background:rgba(240,180,41,.08);color:var(--accent);font-family:inherit;cursor:pointer;text-align:start;}
 .ms-sms-open .ic{width:22px;height:22px;flex:none;}
+.ms-sms-link{display:block;width:100%;background:none;border:0;padding:8px 0 2px;color:var(--muted);font-family:inherit;font-size:12px;text-decoration:underline;cursor:pointer;}
+.ms-sms-help{margin-top:8px;padding:12px 14px;border-radius:14px;border:0.5px solid var(--border);background:var(--card2);font-size:12px;line-height:1.9;text-align:right;}
+.ms-sms-help ol{margin:6px 0;padding-inline-start:18px;}
+.ms-sms-help p{margin:6px 0;color:var(--muted);}
+.ms-sms-file{display:block;text-align:center;margin-top:8px;padding:10px;border-radius:12px;border:1px solid var(--accent);color:var(--accent);font-weight:600;cursor:pointer;}
 .ms-sms-open b{display:block;font-size:14px;font-weight:700;}
 .ms-sms-open small{display:block;font-size:11px;color:var(--muted);margin-top:2px;font-weight:400;}
 .ms-sms-box{border:0.5px solid var(--border);background:var(--card2);border-radius:12px;padding:10px;}
@@ -31465,7 +31608,8 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:none;}
 .ms-sc-amt{font-size:20px;font-weight:800;color:var(--text);text-align:end;line-height:1.1;white-space:nowrap;}
 .ms-sc-amt small{display:block;font-size:11px;color:var(--muted);font-weight:500;margin-top:3px;}
 .ms-sc-meta{display:flex;flex-wrap:wrap;gap:6px;margin-top:12px;}
-.ms-sc-links{display:flex;gap:16px;margin-top:12px;padding-top:10px;border-top:0.5px solid var(--border);}
+.ms-sc-links button{white-space:nowrap;}
+.ms-sc-links{display:flex;flex-wrap:wrap;gap:10px 16px;margin-top:12px;padding-top:10px;border-top:0.5px solid var(--border);}
 .ms-sc-links button{background:none;border:0;padding:0;color:var(--accent);font-size:12px;font-weight:600;font-family:inherit;cursor:pointer;}
 .ms-add.ms-sms-edit .ms-sc-top,.ms-add.ms-sms-edit .ms-sc-meta{display:none;}
 .ms-add.ms-sms-edit .ms-sc-links{margin-top:0;padding-top:0;border-top:0;}
